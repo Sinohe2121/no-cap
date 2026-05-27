@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { BookOpen, Calculator, FileDown, Search, X, DollarSign, TrendingDown, ClipboardList, ChevronDown, ChevronRight, Lock, Unlock, ArrowLeft, AlertTriangle, Hexagon, Square, Octagon, Triangle, Circle, Diamond } from 'lucide-react';
+import { BookOpen, Calculator, FileDown, Search, X, DollarSign, TrendingDown, ClipboardList, ChevronDown, ChevronRight, Lock, Unlock, ArrowLeft, AlertTriangle, Hexagon, Square, Octagon, Triangle, Circle, Diamond, Loader2 } from 'lucide-react';
 import { JiraTicketLink } from '@/components/JiraTicketPanel';
 
 interface Period {
@@ -19,7 +19,11 @@ interface Period {
     totalExpensedTasks?: number;
     totalAdjustment?: number;
     controlDelta?: number;
+    journalEntryCount: number;
     journalEntries: JournalEntry[];
+    entriesLoaded?: boolean;
+    entriesLoading?: boolean;
+    entriesError?: string;
 }
 
 interface JournalEntry {
@@ -136,13 +140,54 @@ export default function JournalEntriesPage() {
     const [showRegenConfirm, setShowRegenConfirm] = useState(false);
     const [varianceData, setVarianceData] = useState<VarianceData | null>(null);
 
+    const hasJournalEntries = (period: Period) => period.journalEntryCount > 0 || period.journalEntries.length > 0;
+
+    const loadPeriodEntries = async (periodId: string): Promise<JournalEntry[]> => {
+        const existing = periods.find((p) => p.id === periodId);
+        if (existing?.entriesLoaded) return existing.journalEntries;
+
+        setPeriods((prev) => prev.map((p) => p.id === periodId
+            ? { ...p, entriesLoading: true, entriesError: undefined }
+            : p
+        ));
+
+        try {
+            const res = await fetch(`/api/accounting/${periodId}/entries`);
+            if (!res.ok) throw new Error('Failed to load entries');
+            const entries: JournalEntry[] = await res.json();
+            setPeriods((prev) => prev.map((p) => p.id === periodId
+                ? {
+                    ...p,
+                    journalEntries: entries,
+                    journalEntryCount: entries.length,
+                    entriesLoaded: true,
+                    entriesLoading: false,
+                    entriesError: undefined,
+                }
+                : p
+            ));
+            return entries;
+        } catch {
+            setPeriods((prev) => prev.map((p) => p.id === periodId
+                ? { ...p, entriesLoading: false, entriesError: 'Failed to load journal entries' }
+                : p
+            ));
+            return [];
+        }
+    };
+
     const togglePeriod = (id: string) => {
+        const isOpening = collapsedPeriods.has(id);
         setCollapsedPeriods((prev) => {
             const next = new Set(prev);
             if (next.has(id)) next.delete(id);
             else next.add(id);
             return next;
         });
+        if (isOpening) {
+            const period = periods.find((p) => p.id === id);
+            if (period && hasJournalEntries(period)) void loadPeriodEntries(id);
+        }
     };
 
     const toggleGroup = (key: string) => {
@@ -171,18 +216,27 @@ export default function JournalEntriesPage() {
         }
     };
 
-    const loadPeriods = () => {
+    const loadPeriods = (collapseAll = false) => {
         fetch('/api/accounting')
             .then((res) => res.ok ? res.json() : [])
-            .then(setPeriods)
+            .then((data: Period[]) => {
+                setPeriods(data.map((period) => ({
+                    ...period,
+                    journalEntries: period.journalEntries ?? [],
+                    entriesLoaded: period.entriesLoaded ?? false,
+                })));
+                if (collapseAll) {
+                    setCollapsedPeriods(new Set(data.map((period) => period.id)));
+                }
+            })
             .finally(() => setLoading(false));
     };
 
-    useEffect(() => { loadPeriods(); }, []);
+    useEffect(() => { loadPeriods(true); }, []);
 
     const handleGenerateClick = () => {
         const existingPeriod = periods.find(p => p.month === genMonth && p.year === genYear);
-        if (existingPeriod && existingPeriod.journalEntries.length > 0) {
+        if (existingPeriod && hasJournalEntries(existingPeriod)) {
             setShowRegenConfirm(true);
         } else {
             generateEntries();
@@ -190,21 +244,29 @@ export default function JournalEntriesPage() {
     };
 
     const generateEntries = async () => {
-        // Snapshot old entries before regeneration
-        const existingPeriod = periods.find(p => p.month === genMonth && p.year === genYear);
-        const oldEntries = existingPeriod?.journalEntries || [];
-        const wasRegen = oldEntries.length > 0;
-
         setShowRegenConfirm(false);
         setGenerating(true);
         setGenResult(null);
         try {
+            // Snapshot old entries before regeneration.
+            const existingPeriod = periods.find(p => p.month === genMonth && p.year === genYear);
+            const oldEntries = existingPeriod && hasJournalEntries(existingPeriod)
+                ? existingPeriod.entriesLoaded
+                    ? existingPeriod.journalEntries
+                    : await loadPeriodEntries(existingPeriod.id)
+                : [];
+            const wasRegen = oldEntries.length > 0;
+
             const res = await fetch('/api/accounting', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ month: genMonth, year: genYear }),
             });
             const data = await res.json();
+            if (!res.ok) {
+                setGenResult(data.message || data.error || 'Generation failed');
+                return;
+            }
             const ctrl = data.controlDelta !== undefined
                 ? ` · Control Δ ${formatCurrency(data.controlDelta)}`
                 : '';
@@ -221,7 +283,7 @@ export default function JournalEntriesPage() {
                       }
                     : p
             ));
-            loadPeriods();
+            loadPeriods(true);
 
             // Build variance comparison for regenerations
             if (wasRegen && data.entries) {
@@ -442,6 +504,9 @@ export default function JournalEntriesPage() {
                                     <h3 className="text-sm font-semibold" style={{ color: '#3F4450' }}>
                                         {MONTHS[period.month - 1]} {period.year}
                                     </h3>
+                                    <span className="text-xs" style={{ color: '#A4A9B6' }}>
+                                        {period.journalEntryCount} {period.journalEntryCount === 1 ? 'entry' : 'entries'}
+                                    </span>
                                     <span className="badge border" style={{
                                         borderColor: period.status === 'OPEN' ? '#4141A2' : '#A4A9B6',
                                         color: period.status === 'OPEN' ? '#4141A2' : '#717684',
@@ -515,7 +580,26 @@ export default function JournalEntriesPage() {
                                 </div>
                             )}
 
-                            {!collapsedPeriods.has(period.id) && period.journalEntries.length > 0 && (() => {
+                            {!collapsedPeriods.has(period.id) && period.entriesLoading && (
+                                <div className="flex items-center gap-2 mt-3 text-xs" style={{ color: '#717684' }}>
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    Loading journal entries...
+                                </div>
+                            )}
+
+                            {!collapsedPeriods.has(period.id) && period.entriesError && (
+                                <button onClick={() => loadPeriodEntries(period.id)} className="btn-ghost text-xs mt-3" style={{ color: '#FA4338' }}>
+                                    Retry loading entries
+                                </button>
+                            )}
+
+                            {!collapsedPeriods.has(period.id) && !period.entriesLoading && !period.entriesLoaded && !period.entriesError && period.journalEntryCount > 0 && (
+                                <button onClick={() => loadPeriodEntries(period.id)} className="btn-ghost text-xs mt-3">
+                                    Load journal entries
+                                </button>
+                            )}
+
+                            {!collapsedPeriods.has(period.id) && period.entriesLoaded && period.journalEntries.length > 0 && (() => {
                                 // Group entries by type, preserving the canonical accounting order
                                 const groups = new Map<string, JournalEntry[]>();
                                 for (const e of period.journalEntries) {
@@ -608,7 +692,7 @@ export default function JournalEntriesPage() {
                                 );
                             })()}
 
-                            {!collapsedPeriods.has(period.id) && period.journalEntries.length === 0 && (
+                            {!collapsedPeriods.has(period.id) && !period.entriesLoading && period.journalEntryCount === 0 && (
                                 <p className="text-xs italic mt-3" style={{ color: '#A4A9B6' }}>No journal entries generated for this period</p>
                             )}
                         </div>

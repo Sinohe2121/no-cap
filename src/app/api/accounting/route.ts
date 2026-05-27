@@ -14,42 +14,60 @@ import { activeInPeriodWhere } from '@/lib/periodTickets';
 // GET — return all accounting periods
 export async function GET() {
     try {
-        const periods = await prisma.accountingPeriod.findMany({
-            orderBy: [{ year: 'desc' }, { month: 'desc' }],
-            select: {
-                id: true,
-                month: true,
-                year: true,
-                status: true,
-                totalCapitalized: true,
-                totalExpensed: true,
-                totalAmortization: true,
-                journalEntries: {
-                    select: {
-                        id: true,
-                        entryType: true,
-                        debitAccount: true,
-                        creditAccount: true,
-                        amount: true,
-                        description: true,
-                        project: {
-                            select: { id: true, name: true },
-                        },
-                    },
+        const [periods, journalTotals] = await Promise.all([
+            prisma.accountingPeriod.findMany({
+                orderBy: [{ year: 'desc' }, { month: 'desc' }],
+                select: {
+                    id: true,
+                    month: true,
+                    year: true,
+                    status: true,
+                    totalCapitalized: true,
+                    totalExpensed: true,
+                    totalAmortization: true,
                 },
-            },
-        });
+            }),
+            prisma.journalEntry.groupBy({
+                by: ['periodId', 'entryType'],
+                _sum: { amount: true },
+                _count: { id: true },
+            }),
+        ]);
+
+        const totalsByPeriod = new Map<string, {
+            totalCapitalized: number;
+            totalExpensed: number;
+            totalAmortization: number;
+            journalEntryCount: number;
+        }>();
+
+        for (const row of journalTotals) {
+            const totals = totalsByPeriod.get(row.periodId) ?? {
+                totalCapitalized: 0,
+                totalExpensed: 0,
+                totalAmortization: 0,
+                journalEntryCount: 0,
+            };
+            const amount = row._sum.amount ?? 0;
+            totals.journalEntryCount += row._count.id ?? 0;
+            if (row.entryType === 'CAPITALIZATION') {
+                totals.totalCapitalized += amount;
+            } else if (['EXPENSE', 'EXPENSE_BUG', 'EXPENSE_TASK'].includes(row.entryType)) {
+                totals.totalExpensed += amount;
+            } else if (row.entryType === 'AMORTIZATION') {
+                totals.totalAmortization += amount;
+            }
+            totalsByPeriod.set(row.periodId, totals);
+        }
+
         const periodsWithComputedTotals = periods.map(p => {
-            const totalCapitalized = p.journalEntries
-                .filter(e => e.entryType === 'CAPITALIZATION')
-                .reduce((s, e) => s + e.amount, 0);
-            const totalExpensed = p.journalEntries
-                .filter(e => ['EXPENSE', 'EXPENSE_BUG', 'EXPENSE_TASK'].includes(e.entryType))
-                .reduce((s, e) => s + e.amount, 0);
-            const totalAmortization = p.journalEntries
-                .filter(e => e.entryType === 'AMORTIZATION')
-                .reduce((s, e) => s + e.amount, 0);
-            return { ...p, totalCapitalized, totalExpensed, totalAmortization };
+            const computed = totalsByPeriod.get(p.id) ?? {
+                totalCapitalized: 0,
+                totalExpensed: 0,
+                totalAmortization: 0,
+                journalEntryCount: 0,
+            };
+            return { ...p, ...computed, journalEntries: [], entriesLoaded: false };
         });
         return NextResponse.json(periodsWithComputedTotals);
     } catch (error) {
