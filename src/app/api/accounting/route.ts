@@ -16,9 +16,22 @@ export async function GET() {
     try {
         const periods = await prisma.accountingPeriod.findMany({
             orderBy: [{ year: 'desc' }, { month: 'desc' }],
-            include: {
+            select: {
+                id: true,
+                month: true,
+                year: true,
+                status: true,
+                totalCapitalized: true,
+                totalExpensed: true,
+                totalAmortization: true,
                 journalEntries: {
-                    include: {
+                    select: {
+                        id: true,
+                        entryType: true,
+                        debitAccount: true,
+                        creditAccount: true,
+                        amount: true,
+                        description: true,
                         project: {
                             select: { id: true, name: true },
                         },

@@ -30,56 +30,105 @@ export async function GET() {
             return idx >= fyStartIdx && idx <= fyEndIdx;
         };
 
-        const projects = await prisma.project.findMany({
-            select: {
-                id: true,
-                name: true,
-                description: true,
-                epicKey: true,
-                status: true,
-                isCapitalizable: true,
-                isQRE: true,
-                amortizationMonths: true,
-                accumulatedCost: true,
-                startingBalance: true,
-                startingAmortization: true,
-                startDate: true,
-                launchDate: true,
-                overrideReason: true,
-                mgmtAuthorized: true,
-                probableToComplete: true,
-                parentProjectId: true,
-                _count: { select: { tickets: true, journalEntries: true } },
-                tickets: {
-                    select: { storyPoints: true, issueType: true },
-                },
-                journalEntries: {
-                    where: {
-                        entryType: {
-                            in: [
-                                ENTRY_TYPES.CAPITALIZATION,
-                                ENTRY_TYPES.EXPENSE_BUG,
-                                ENTRY_TYPES.EXPENSE_TASK,
-                                ENTRY_TYPES.AMORTIZATION,
-                            ],
+        const trackedEntryTypes = [
+            ENTRY_TYPES.CAPITALIZATION,
+            ENTRY_TYPES.EXPENSE_BUG,
+            ENTRY_TYPES.EXPENSE_TASK,
+            ENTRY_TYPES.AMORTIZATION,
+        ];
+
+        const [projects, ticketStats, journalStats, periods] = await Promise.all([
+            prisma.project.findMany({
+                select: {
+                    id: true,
+                    name: true,
+                    description: true,
+                    epicKey: true,
+                    status: true,
+                    isCapitalizable: true,
+                    isQRE: true,
+                    amortizationMonths: true,
+                    accumulatedCost: true,
+                    startingBalance: true,
+                    startingAmortization: true,
+                    startDate: true,
+                    launchDate: true,
+                    overrideReason: true,
+                    mgmtAuthorized: true,
+                    probableToComplete: true,
+                    parentProjectId: true,
+                    legacyChildren: {
+                        select: {
+                            id: true, name: true, startingBalance: true,
+                            startingAmortization: true, amortizationMonths: true,
+                            launchDate: true, status: true,
                         },
                     },
-                    select: {
-                        entryType: true,
-                        amount: true,
-                        period: { select: { month: true, year: true } },
-                    },
                 },
-                legacyChildren: {
-                    select: {
-                        id: true, name: true, startingBalance: true,
-                        startingAmortization: true, amortizationMonths: true,
-                        launchDate: true, status: true,
-                    },
+                orderBy: { createdAt: 'desc' },
+            }),
+            prisma.jiraTicket.groupBy({
+                by: ['projectId', 'issueType'],
+                where: { projectId: { not: null } },
+                _count: { id: true },
+                _sum: { storyPoints: true },
+            }),
+            prisma.journalEntry.groupBy({
+                by: ['projectId', 'entryType', 'periodId'],
+                where: {
+                    projectId: { not: null },
+                    entryType: { in: trackedEntryTypes },
                 },
-            },
-            orderBy: { createdAt: 'desc' },
-        });
+                _sum: { amount: true },
+            }),
+            prisma.accountingPeriod.findMany({
+                select: { id: true, month: true, year: true },
+            }),
+        ]);
+
+        const ticketStatsByProject = new Map<string, { ticketCount: number; storyPoints: number; bugCount: number }>();
+        for (const row of ticketStats) {
+            if (!row.projectId) continue;
+            const current = ticketStatsByProject.get(row.projectId) ?? { ticketCount: 0, storyPoints: 0, bugCount: 0 };
+            const count = row._count.id ?? 0;
+            current.ticketCount += count;
+            current.storyPoints += row._sum.storyPoints ?? 0;
+            if ((row.issueType || '').toUpperCase() === 'BUG') {
+                current.bugCount += count;
+            }
+            ticketStatsByProject.set(row.projectId, current);
+        }
+
+        const periodById = new Map(periods.map((p) => [p.id, p]));
+        const journalStatsByProject = new Map<string, {
+            ytdCapPosted: number;
+            itdExpPosted: number;
+            ytdExpPosted: number;
+            itdAmortPosted: number;
+        }>();
+
+        for (const row of journalStats) {
+            if (!row.projectId) continue;
+            const current = journalStatsByProject.get(row.projectId) ?? {
+                ytdCapPosted: 0,
+                itdExpPosted: 0,
+                ytdExpPosted: 0,
+                itdAmortPosted: 0,
+            };
+            const amount = row._sum.amount ?? 0;
+            const period = periodById.get(row.periodId);
+            const inFY = period ? inFiscalYear(period.month, period.year) : false;
+
+            if (row.entryType === ENTRY_TYPES.CAPITALIZATION) {
+                if (inFY) current.ytdCapPosted += amount;
+            } else if (row.entryType === ENTRY_TYPES.EXPENSE_BUG || row.entryType === ENTRY_TYPES.EXPENSE_TASK) {
+                current.itdExpPosted += amount;
+                if (inFY) current.ytdExpPosted += amount;
+            } else if (row.entryType === ENTRY_TYPES.AMORTIZATION) {
+                current.itdAmortPosted += amount;
+            }
+            journalStatsByProject.set(row.projectId, current);
+        }
 
         const projectsWithStats = projects.map((p) => {
             const proj = p as Record<string, unknown>;
@@ -89,30 +138,19 @@ export async function GET() {
             // accounting POST writes during entry generation) so the projects
             // table can never disagree with the project detail page.
             // EXP/AMORT come from posted JEs the same way.
-            let ytdCapPosted = 0;
-            let itdExpPosted = 0;
-            let ytdExpPosted = 0;
-            let itdAmortPosted = 0;
-            for (const je of p.journalEntries) {
-                const inFY = je.period ? inFiscalYear(je.period.month, je.period.year) : false;
-                if (je.entryType === ENTRY_TYPES.CAPITALIZATION) {
-                    if (inFY) ytdCapPosted += je.amount;
-                } else if (je.entryType === ENTRY_TYPES.EXPENSE_BUG || je.entryType === ENTRY_TYPES.EXPENSE_TASK) {
-                    itdExpPosted += je.amount;
-                    if (inFY) ytdExpPosted += je.amount;
-                } else if (je.entryType === ENTRY_TYPES.AMORTIZATION) {
-                    itdAmortPosted += je.amount;
-                }
-            }
+            const journalStats = journalStatsByProject.get(p.id) ?? {
+                ytdCapPosted: 0,
+                itdExpPosted: 0,
+                ytdExpPosted: 0,
+                itdAmortPosted: 0,
+            };
+            const ticketStats = ticketStatsByProject.get(p.id) ?? { ticketCount: 0, storyPoints: 0, bugCount: 0 };
 
             const allocatedAmount = p.accumulatedCost + p.startingBalance;
-            const itdCost = p.accumulatedCost + itdExpPosted + p.startingBalance;
-            const ytdCost = ytdCapPosted + ytdExpPosted;
-            const depreciation = itdAmortPosted + p.startingAmortization;
+            const itdCost = p.accumulatedCost + journalStats.itdExpPosted + p.startingBalance;
+            const ytdCost = journalStats.ytdCapPosted + journalStats.ytdExpPosted;
+            const depreciation = journalStats.itdAmortPosted + p.startingAmortization;
             const netAssetValue = Math.max(0, allocatedAmount - depreciation);
-
-            const storyPoints = p.tickets.reduce((s, t) => s + t.storyPoints, 0);
-            const bugCount = p.tickets.filter((t) => t.issueType.toUpperCase() === 'BUG').length;
 
             return {
                 id: p.id,
@@ -137,9 +175,9 @@ export async function GET() {
                 overrideReason: p.overrideReason,
                 mgmtAuthorized: proj.mgmtAuthorized ?? false,
                 probableToComplete: proj.probableToComplete ?? false,
-                ticketCount: p._count.tickets,
-                storyPoints,
-                bugCount,
+                ticketCount: ticketStats.ticketCount,
+                storyPoints: ticketStats.storyPoints,
+                bugCount: ticketStats.bugCount,
                 parentProjectId: (p as any).parentProjectId || null,
                 legacyChildren: (p as any).legacyChildren || [],
             };
