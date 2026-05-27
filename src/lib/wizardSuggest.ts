@@ -19,7 +19,8 @@ export interface AccountingPeriodRef {
     id: string;
     month: number; // 1-12
     year: number;
-    journalEntries: { id: string }[];
+    journalEntries?: { id: string }[];
+    hasEntries?: boolean;
 }
 
 export interface SuggestedPeriod {
@@ -40,7 +41,7 @@ export function findGapPeriods(
 ): SuggestedPeriod[] {
     const periodsWithEntries = new Set(
         accountingPeriods
-            .filter(p => Array.isArray(p.journalEntries) && p.journalEntries.length > 0)
+            .filter(p => p.hasEntries ?? (Array.isArray(p.journalEntries) ? p.journalEntries.length > 0 : true))
             .map(p => `${p.year}-${p.month}`)
     );
     return [...imports]
@@ -89,7 +90,7 @@ export async function fetchAndSuggest(): Promise<{
     try {
         const [impRes, apRes] = await Promise.all([
             fetch('/api/payroll-register/periods'),
-            fetch('/api/accounting'),
+            fetch('/api/accounting/periods'),
         ]);
         const impData = impRes.ok ? await impRes.json() : [];
         const apData = apRes.ok ? await apRes.json() : [];

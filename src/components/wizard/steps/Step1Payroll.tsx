@@ -98,7 +98,7 @@ export default function Step1Payroll() {
         setLoadingPeriods(true);
         Promise.all([
             fetch('/api/payroll-register/periods').then(r => r.ok ? r.json() : []),
-            fetch('/api/accounting').then(r => r.ok ? r.json() : []),
+            fetch('/api/accounting/periods').then(r => r.ok ? r.json() : []),
         ])
             .then(([impData, apData]) => {
                 const importsArr: PayrollPeriodRef[] = Array.isArray(impData) ? impData : [];

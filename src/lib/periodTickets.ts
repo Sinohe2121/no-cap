@@ -14,6 +14,9 @@
 import { MONTH_NAMES, formatPeriodLabel } from './periodLabel';
 import prisma from './prisma';
 
+const QUALIFYING_PERIODS_TTL_MS = 60_000;
+let qualifyingPeriodsCache: { value: Set<string>; expiresAt: number } | null = null;
+
 export interface ParsedPeriod {
     year: number;
     month: number; // 1-12
@@ -134,6 +137,11 @@ export function expectedCarryForwardsWhere(priorLabel: string) {
  * the user has actually run the import for that month.
  */
 export async function getQualifyingPeriodLabels(): Promise<Set<string>> {
+    const now = Date.now();
+    if (qualifyingPeriodsCache && qualifyingPeriodsCache.expiresAt > now) {
+        return new Set(qualifyingPeriodsCache.value);
+    }
+
     const [payrollRows, ticketRows] = await Promise.all([
         prisma.payrollImport.findMany({
             distinct: ['label'],
@@ -150,5 +158,10 @@ export async function getQualifyingPeriodLabels(): Promise<Set<string>> {
     for (const r of payrollRows) {
         if (ticketLabels.has(r.label)) out.add(r.label);
     }
-    return out;
+    qualifyingPeriodsCache = { value: out, expiresAt: now + QUALIFYING_PERIODS_TTL_MS };
+    return new Set(out);
+}
+
+export function invalidateQualifyingPeriodLabelsCache() {
+    qualifyingPeriodsCache = null;
 }

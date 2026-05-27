@@ -6,7 +6,7 @@ import { JiraImportSchema, formatZodError } from '@/lib/validations';
 import { persistTicketCosts } from '@/lib/ticketCostPersist';
 import { normalizeIssueType } from '@/lib/jiraUtils';
 import { invalidatePeriodCostsCache } from '@/lib/calculationsCache';
-import { parsePeriodLabel } from '@/lib/periodTickets';
+import { invalidateQualifyingPeriodLabelsCache, parsePeriodLabel } from '@/lib/periodTickets';
 
 export async function POST(request: Request) {
     try {
@@ -207,6 +207,7 @@ export async function POST(request: Request) {
         // Ticket data drives cost results — clear the cache so the next read
         // picks up the freshly imported tickets across any open period.
         invalidatePeriodCostsCache();
+        invalidateQualifyingPeriodLabelsCache();
 
         return NextResponse.json({
             message: 'Import successful',

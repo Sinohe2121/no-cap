@@ -974,7 +974,7 @@ export default function AuditPage() {
     }, []);
 
     useEffect(() => {
-        fetch('/api/accounting')
+        fetch('/api/accounting/periods')
             .then((r) => r.json())
             .then((d) => setPeriods(Array.isArray(d) ? d : []))
             .catch(() => {});

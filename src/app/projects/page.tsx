@@ -89,18 +89,8 @@ export default function ProjectsDashboardPage() {
     const { apiParams } = usePeriod();
 
     useEffect(() => {
-        // Quick metrics
-        fetch(`/api/projects?${apiParams}`)
-            .then(res => res.ok ? res.json() : [])
-            .then(data => setProjectCount(Array.isArray(data) ? data.length : 0))
-            .catch(() => setProjectCount(0));
-            
-        fetch(`/api/tickets?${apiParams}`)
-            .then(res => res.ok ? res.json() : { tickets: [] })
-            .then(data => setTicketCount(data.tickets ? data.tickets.length : 0))
-            .catch(() => setTicketCount(0));
+        setLoadingCharts(true);
 
-        // Deep analytics fetches
         Promise.all([
             fetch(`/api/projects?${apiParams}`).then(res => res.ok ? res.json() : []),
             fetch(`/api/tickets?${apiParams}`).then(res => res.ok ? res.json() : { tickets: [] }),
@@ -108,6 +98,8 @@ export default function ProjectsDashboardPage() {
         ]).then(([projectsRaw, ticketsRaw, costByTypeData]) => {
             const projectsArray: Project[] = Array.isArray(projectsRaw) ? projectsRaw : [];
             const ticketsArray: TicketRecord[] = ticketsRaw.tickets || [];
+            setProjectCount(projectsArray.length);
+            setTicketCount(ticketsArray.length);
             
             // Build Heatmap
             const numWeeks = 12;
@@ -205,9 +197,15 @@ export default function ProjectsDashboardPage() {
                 const median = cycleTimes[Math.floor(cycleTimes.length / 2)];
                 const p90 = cycleTimes[Math.floor(cycleTimes.length * 0.9)];
                 setCycleStats({ median: Math.round(median * 10) / 10, p90: Math.round(p90 * 10) / 10, total: totalResolved });
+            } else {
+                setCycleStats({ median: 0, p90: 0, total: 0 });
             }
 
-        }).catch(err => console.error("Error loading charts", err))
+        }).catch(err => {
+            console.error("Error loading charts", err);
+            setProjectCount(0);
+            setTicketCount(0);
+        })
         .finally(() => setLoadingCharts(false));
 
     }, [apiParams]);

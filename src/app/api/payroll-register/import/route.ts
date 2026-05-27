@@ -5,6 +5,7 @@ import { handleApiError } from '@/lib/apiError';
 import prisma from '@/lib/prisma';
 import { PayrollRegisterImportSchema, formatZodError } from '@/lib/validations';
 import { invalidatePeriodCostsCache } from '@/lib/calculationsCache';
+import { invalidateQualifyingPeriodLabelsCache } from '@/lib/periodTickets';
 
 export async function POST(request: Request) {
     try {
@@ -74,6 +75,7 @@ export async function POST(request: Request) {
 
         // Cost results for this month are now stale.
         invalidatePeriodCostsCache(pd.getMonth() + 1, year);
+        invalidateQualifyingPeriodLabelsCache();
 
         return NextResponse.json({
             message: `Imported ${imported} entries, skipped ${skipped}`,

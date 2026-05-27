@@ -56,14 +56,14 @@ export default function Step3Journal() {
 
     useEffect(() => {
         if (!period) return;
-        // Check if entries already exist for this period
-        fetch('/api/accounting')
+        // Check if entries already exist for this period without loading every journal entry.
+        fetch('/api/accounting/periods')
             .then(r => r.ok ? r.json() : [])
-            .then((periods: { month: number; year: number; status: 'OPEN' | 'CLOSED'; journalEntries: unknown[] }[]) => {
+            .then((periods: { month: number; year: number; status: 'OPEN' | 'CLOSED'; hasEntries?: boolean }[]) => {
                 const existing = periods.find(p => p.month === period.month && p.year === period.year);
                 if (existing) {
                     setPeriodStatus(existing.status);
-                    if (existing.journalEntries.length > 0) setCommitted(true);
+                    if (existing.hasEntries ?? true) setCommitted(true);
                 }
             });
     }, [period]);

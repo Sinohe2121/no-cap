@@ -254,20 +254,6 @@ export async function calculatePeriodCosts(month: number, year: number): Promise
         });
     }
 
-    // ── TEMP DIAG ──
-    console.log(`[CALC DIAG] month=${month} year=${year}`);
-    console.log(`[CALC DIAG] active developers: ${developers.length}`);
-    console.log(`[CALC DIAG] payroll imports found: ${payrollImports.length}, devs with payroll: ${Object.keys(payrollSalaryByDev).length}`);
-    console.log(`[CALC DIAG] total tickets found: ${allTickets.length}`);
-    console.log(`[CALC DIAG] results count: ${results.length}`);
-    for (const r of results) {
-        console.log(`[CALC DIAG]  dev=${r.developerName} loadedCost=${r.loadedCost} capRatio=${r.capRatio.toFixed(3)} allocAmt=${r.allocatedAmount.toFixed(2)} breakdown=${r.projectBreakdown.length} projects`);
-        for (const p of r.projectBreakdown) {
-            console.log(`[CALC DIAG]    proj=${p.projectName} isCap=${p.isCapitalizable} pts=${p.points} bugPts=${p.bugPoints} taskPts=${p.taskPoints} amt=${p.amount.toFixed(2)} bugAmt=${p.bugAmount.toFixed(2)} taskAmt=${p.taskAmount.toFixed(2)}`);
-        }
-    }
-    // ── END TEMP DIAG ──
-
     return results;
 }
 

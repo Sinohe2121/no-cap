@@ -17,7 +17,7 @@ export async function GET() {
             orderBy: [{ year: 'asc' }, { month: 'asc' }],
         });
 
-        return NextResponse.json(periods);
+        return NextResponse.json(periods.map((p) => ({ ...p, hasEntries: true })));
     } catch (error) {
         console.error('List periods error:', error);
         return NextResponse.json([], { status: 500 });

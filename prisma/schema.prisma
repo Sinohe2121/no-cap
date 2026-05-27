@@ -20,51 +20,51 @@ model User {
 
 // ─── Developers / FTEs ──────────────────────────────────────────
 model Developer {
-  id                   String       @id @default(cuid())
-  name                 String
-  email                String       @unique
-  jiraUserId           String       @unique
-  role                 String       // ENG | PRODUCT | DESIGN
-  monthlySalary        Float        @default(0)
-  fringeBenefitRate    Float        @default(0.25)  // multiplier on salary
-  stockCompAllocation  Float        @default(0)     // monthly stock comp
-  isActive             Boolean      @default(true)
-  createdAt            DateTime     @default(now())
-  updatedAt            DateTime     @updatedAt
+  id                  String   @id @default(cuid())
+  name                String
+  email               String   @unique
+  jiraUserId          String   @unique
+  role                String // ENG | PRODUCT | DESIGN
+  monthlySalary       Float    @default(0)
+  fringeBenefitRate   Float    @default(0.25) // multiplier on salary
+  stockCompAllocation Float    @default(0) // monthly stock comp
+  isActive            Boolean  @default(true)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
 
-  tickets              JiraTicket[]
-  payrollEntries       PayrollEntry[]
+  tickets        JiraTicket[]
+  payrollEntries PayrollEntry[]
 
   @@index([isActive])
 }
 
 // ─── Payroll Imports (Pay Period Snapshots) ──────────────────
 model PayrollImport {
-  id               String   @id @default(cuid())
-  label            String               // e.g. "Jan 15"
-  payDate          DateTime             // the actual pay date
-  year             Int
-  fringeBenefitRate Float   @default(0.25)  // locked at import time from GlobalConfig
-  meetingTimeRate   Float   @default(0)     // % of loaded cost disqualified as meeting time
-  createdAt        DateTime @default(now())
+  id                String   @id @default(cuid())
+  label             String // e.g. "Jan 15"
+  payDate           DateTime // the actual pay date
+  year              Int
+  fringeBenefitRate Float    @default(0.25) // locked at import time from GlobalConfig
+  meetingTimeRate   Float    @default(0) // % of loaded cost disqualified as meeting time
+  createdAt         DateTime @default(now())
 
-  entries   PayrollEntry[]
+  entries PayrollEntry[]
 
   @@unique([payDate])
   @@index([payDate])
 }
 
 model PayrollEntry {
-  id              String   @id @default(cuid())
-  grossSalary     Float
-  sbcAmount       Float    @default(0)  // Stock-Based Compensation for this period
-  createdAt       DateTime @default(now())
+  id          String   @id @default(cuid())
+  grossSalary Float
+  sbcAmount   Float    @default(0) // Stock-Based Compensation for this period
+  createdAt   DateTime @default(now())
 
-  developerId     String
-  developer       Developer      @relation(fields: [developerId], references: [id])
+  developerId String
+  developer   Developer @relation(fields: [developerId], references: [id])
 
   payrollImportId String
-  payrollImport   PayrollImport  @relation(fields: [payrollImportId], references: [id], onDelete: Cascade)
+  payrollImport   PayrollImport @relation(fields: [payrollImportId], references: [id], onDelete: Cascade)
 
   @@unique([developerId, payrollImportId])
   @@index([developerId])
@@ -73,61 +73,61 @@ model PayrollEntry {
 
 // ─── Projects (The Capitalizable Asset) ─────────────────────────
 model Project {
-  id                    String         @id @default(cuid())
-  name                  String
-  description           String?
-  epicKey               String         @unique    // maps to Jira Epic key
-  status                String         @default("PLANNING") // PLANNING | DEV | LIVE | RETIRED
-  isCapitalizable       Boolean        @default(true)
-  isQRE                 Boolean        @default(false)  // Qualifies as R&D (IRC §41)
-  amortizationMonths    Int            @default(36)
-  accumulatedCost       Float          @default(0)
-  startingBalance       Float          @default(0) // legacy pre-app cost
-  startingAmortization  Float          @default(0) // legacy accum amort
-  startDate             DateTime?
-  launchDate            DateTime?      // GA date — amort starts month after
-  overrideReason        String?        // admin justification
-  mgmtAuthorized        Boolean        @default(false)  // ASU 2025-06: management sign-off
-  probableToComplete    Boolean        @default(false)  // ASU 2025-06: probable to complete
-  budgetTarget          Float?         // monthly R&D budget target (for Budget vs. Actuals)
-  parentProjectId       String?        // if set, this is a linked legacy asset under another project
-  createdAt             DateTime       @default(now())
-  updatedAt             DateTime       @updatedAt
+  id                   String    @id @default(cuid())
+  name                 String
+  description          String?
+  epicKey              String    @unique // maps to Jira Epic key
+  status               String    @default("PLANNING") // PLANNING | DEV | LIVE | RETIRED
+  isCapitalizable      Boolean   @default(true)
+  isQRE                Boolean   @default(false) // Qualifies as R&D (IRC §41)
+  amortizationMonths   Int       @default(36)
+  accumulatedCost      Float     @default(0)
+  startingBalance      Float     @default(0) // legacy pre-app cost
+  startingAmortization Float     @default(0) // legacy accum amort
+  startDate            DateTime?
+  launchDate           DateTime? // GA date — amort starts month after
+  overrideReason       String? // admin justification
+  mgmtAuthorized       Boolean   @default(false) // ASU 2025-06: management sign-off
+  probableToComplete   Boolean   @default(false) // ASU 2025-06: probable to complete
+  budgetTarget         Float? // monthly R&D budget target (for Budget vs. Actuals)
+  parentProjectId      String? // if set, this is a linked legacy asset under another project
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
 
-  parentProject     Project?  @relation("LegacyChildren", fields: [parentProjectId], references: [id])
-  legacyChildren    Project[] @relation("LegacyChildren")
-  tickets               JiraTicket[]
-  journalEntries        JournalEntry[]
-  amortOverrides        AmortizationOverride[]
+  parentProject  Project?               @relation("LegacyChildren", fields: [parentProjectId], references: [id])
+  legacyChildren Project[]              @relation("LegacyChildren")
+  tickets        JiraTicket[]
+  journalEntries JournalEntry[]
+  amortOverrides AmortizationOverride[]
 
   @@index([parentProjectId])
 }
 
 // ─── Jira Tickets (Imported Activity) ───────────────────────────
 model JiraTicket {
-  id              String    @id @default(cuid())
-  ticketId        String    @unique        // e.g. "PROJ-123"
-  epicKey         String                    // links to Project.epicKey
-  issueType       String                    // STORY | BUG | TASK
-  summary         String
-  storyPoints     Float     @default(0)
-  isQRE           Boolean?            // null = inherit from project; true/false = override
-  resolutionDate  DateTime?
-  fixVersion      String?
-  customFields    Json?     // stores dynamic extra columns requested by the user
-  importPeriod    String?   // e.g. "February 2026" — the accounting period this ticket was imported for
-  allocatedAmount   Float     @default(0)  // developer cost allocated to this ticket via applied-SP distribution (capex vs opex determined by journal entry rules)
-  amortizationMonths  Int       @default(36) // useful life inherited from project at cap time
+  id                   String    @id @default(cuid())
+  ticketId             String    @unique // e.g. "PROJ-123"
+  epicKey              String // links to Project.epicKey
+  issueType            String // STORY | BUG | TASK
+  summary              String
+  storyPoints          Float     @default(0)
+  isQRE                Boolean? // null = inherit from project; true/false = override
+  resolutionDate       DateTime?
+  fixVersion           String?
+  customFields         Json? // stores dynamic extra columns requested by the user
+  importPeriod         String? // e.g. "February 2026" — the accounting period this ticket was imported for
+  allocatedAmount      Float     @default(0) // developer cost allocated to this ticket via applied-SP distribution (capex vs opex determined by journal entry rules)
+  amortizationMonths   Int       @default(36) // useful life inherited from project at cap time
   firstCapitalizedDate DateTime? // when this ticket first started accumulating capitalized cost
-  createdAt       DateTime  @default(now())
+  createdAt            DateTime  @default(now())
 
-  assigneeId      String?
-  assignee        Developer? @relation(fields: [assigneeId], references: [id])
+  assigneeId String?
+  assignee   Developer? @relation(fields: [assigneeId], references: [id])
 
-  projectId       String?
-  project         Project?   @relation(fields: [projectId], references: [id])
+  projectId String?
+  project   Project? @relation(fields: [projectId], references: [id])
 
-  auditTrails     AuditTrail[]
+  auditTrails AuditTrail[]
 
   @@index([assigneeId])
   @@index([projectId])
@@ -135,23 +135,26 @@ model JiraTicket {
   @@index([resolutionDate])
   @@index([issueType])
   @@index([allocatedAmount])
+  @@index([importPeriod, resolutionDate])
   @@index([assigneeId, resolutionDate])
+  @@index([assigneeId, importPeriod, resolutionDate])
   @@index([projectId, resolutionDate])
+  @@index([projectId, importPeriod, resolutionDate])
 }
 
 // ─── Accounting Periods ─────────────────────────────────────────
 model AccountingPeriod {
-  id                String         @id @default(cuid())
-  month             Int            // 1-12
+  id                String   @id @default(cuid())
+  month             Int // 1-12
   year              Int
-  status            String         @default("OPEN") // OPEN | CLOSED
-  totalCapitalized  Float          @default(0)
-  totalExpensed     Float          @default(0)
-  totalAmortization Float          @default(0)
-  createdAt         DateTime       @default(now())
-  updatedAt         DateTime       @updatedAt
+  status            String   @default("OPEN") // OPEN | CLOSED
+  totalCapitalized  Float    @default(0)
+  totalExpensed     Float    @default(0)
+  totalAmortization Float    @default(0)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
 
-  journalEntries    JournalEntry[]
+  journalEntries JournalEntry[]
 
   @@unique([month, year])
 }
@@ -159,25 +162,27 @@ model AccountingPeriod {
 // ─── Journal Entries ────────────────────────────────────────────
 model JournalEntry {
   id            String   @id @default(cuid())
-  entryType     String   // CAPITALIZATION | AMORTIZATION | EXPENSE | EXPENSE_BUG | EXPENSE_TASK | ADJUSTMENT
+  entryType     String // CAPITALIZATION | AMORTIZATION | EXPENSE | EXPENSE_BUG | EXPENSE_TASK | ADJUSTMENT
   debitAccount  String
   creditAccount String
   amount        Float
   description   String?
   createdAt     DateTime @default(now())
 
-  periodId      String
-  period        AccountingPeriod @relation(fields: [periodId], references: [id])
+  periodId String
+  period   AccountingPeriod @relation(fields: [periodId], references: [id])
 
-  projectId     String?
-  project       Project?  @relation(fields: [projectId], references: [id])
+  projectId String?
+  project   Project? @relation(fields: [projectId], references: [id])
 
-  auditTrails   AuditTrail[]
+  auditTrails AuditTrail[]
 
   @@index([periodId])
   @@index([projectId])
   @@index([entryType])
   @@index([entryType, periodId])
+  @@index([periodId, entryType])
+  @@index([projectId, entryType])
 }
 
 // ─── Audit Trail ────────────────────────────────────────────────
@@ -185,14 +190,14 @@ model AuditTrail {
   id              String   @id @default(cuid())
   allocatedAmount Float
   developerName   String
-  ticketId        String   // display reference
+  ticketId        String // display reference
   createdAt       DateTime @default(now())
 
-  journalEntryId  String
-  journalEntry    JournalEntry @relation(fields: [journalEntryId], references: [id], onDelete: Cascade)
+  journalEntryId String
+  journalEntry   JournalEntry @relation(fields: [journalEntryId], references: [id], onDelete: Cascade)
 
-  jiraTicketId    String
-  jiraTicket      JiraTicket   @relation(fields: [jiraTicketId], references: [id])
+  jiraTicketId String
+  jiraTicket   JiraTicket @relation(fields: [jiraTicketId], references: [id])
 
   @@index([journalEntryId])
   @@index([jiraTicketId])
@@ -212,8 +217,8 @@ model ContractResearch {
   vendor      String
   description String?
   amount      Float
-  qrePct      Float    @default(0.65)  // IRS: 65% of contract research qualifies as QRE
-  period      String   // "January 2026" — links to payroll period
+  qrePct      Float    @default(0.65) // IRS: 65% of contract research qualifies as QRE
+  period      String // "January 2026" — links to payroll period
   year        Int
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -228,7 +233,7 @@ model PolicyMemo {
   category  String   @default("CAPITALIZATION")
   // CAPITALIZATION | RD_METHODOLOGY | ACCOUNTING_POLICY | CUSTOM
   year      Int
-  content   Json     // TipTap JSON document
+  content   Json // TipTap JSON document
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
@@ -239,32 +244,32 @@ model PolicyMemo {
 // ─── GitHub Integration ─────────────────────────────────────────
 model GitHubRepo {
   id        String   @id @default(cuid())
-  owner     String                    // GitHub org or username
-  name      String                    // repo name
-  projectId String?                   // mapped project (null = unassigned)
+  owner     String // GitHub org or username
+  name      String // repo name
+  projectId String? // mapped project (null = unassigned)
   isActive  Boolean  @default(true)
   createdAt DateTime @default(now())
 
-  events    GitHubEvent[]
+  events GitHubEvent[]
 
   @@unique([owner, name])
 }
 
 model GitHubEvent {
-  id             String    @id @default(cuid())
-  eventType      String                // PR | COMMIT
-  githubId       String    @unique     // PR number or commit SHA (prefixed with repo)
+  id             String      @id @default(cuid())
+  eventType      String // PR | COMMIT
+  githubId       String      @unique // PR number or commit SHA (prefixed with repo)
   repoOwner      String
   repoName       String
   title          String
   author         String
   url            String?
   mergedAt       DateTime?
-  classification String?               // CAPITALIZE | EXPENSE | UNCLASSIFIED
-  projectId      String?               // matched project
+  classification String? // CAPITALIZE | EXPENSE | UNCLASSIFIED
+  projectId      String? // matched project
   repoId         String?
   repo           GitHubRepo? @relation(fields: [repoId], references: [id])
-  createdAt      DateTime @default(now())
+  createdAt      DateTime    @default(now())
 
   @@index([repoOwner, repoName])
   @@index([classification])
@@ -274,36 +279,36 @@ model GitHubEvent {
 
 // Control Library — one row per control across TSC criteria
 model Soc2Control {
-  id          String   @id @default(cuid())
-  criterion   String   // CC6 | CC7 | CC2 | A1 | CC3
-  controlId   String   @unique  // e.g. "CC6.1"
+  id          String    @id @default(cuid())
+  criterion   String // CC6 | CC7 | CC2 | A1 | CC3
+  controlId   String    @unique // e.g. "CC6.1"
   title       String
   description String
-  owner       String?  // team/person responsible
-  frequency   String   @default("ANNUAL") // ANNUAL | QUARTERLY | MONTHLY | CONTINUOUS
-  status      String   @default("NOT_STARTED") // NOT_STARTED | IN_PROGRESS | COMPLIANT | AT_RISK
+  owner       String? // team/person responsible
+  frequency   String    @default("ANNUAL") // ANNUAL | QUARTERLY | MONTHLY | CONTINUOUS
+  status      String    @default("NOT_STARTED") // NOT_STARTED | IN_PROGRESS | COMPLIANT | AT_RISK
   dueDate     DateTime?
   notes       String?
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
 
-  evidence    Soc2Evidence[]
+  evidence Soc2Evidence[]
 }
 
 // Evidence Items — each piece of documentation/proof for a control
 model Soc2Evidence {
-  id          String   @id @default(cuid())
+  id          String    @id @default(cuid())
   title       String
   description String?
-  url         String?  // link to doc, ticket, PR, etc
-  reviewer    String?  // who verified this evidence
+  url         String? // link to doc, ticket, PR, etc
+  reviewer    String? // who verified this evidence
   reviewedAt  DateTime?
-  isVerified  Boolean  @default(false)
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  isVerified  Boolean   @default(false)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
 
-  controlId   String
-  control     Soc2Control @relation(fields: [controlId], references: [id], onDelete: Cascade)
+  controlId String
+  control   Soc2Control @relation(fields: [controlId], references: [id], onDelete: Cascade)
 
   @@index([controlId])
 }
@@ -313,9 +318,9 @@ model Soc2RiskItem {
   id          String   @id @default(cuid())
   title       String
   description String?
-  criterion   String?  // which TSC/trust service area this risk touches
-  likelihood  Int      @default(2)  // 1-4: Rare | Unlikely | Possible | Likely
-  impact      Int      @default(2)  // 1-4: Low | Medium | High | Critical
+  criterion   String? // which TSC/trust service area this risk touches
+  likelihood  Int      @default(2) // 1-4: Rare | Unlikely | Possible | Likely
+  impact      Int      @default(2) // 1-4: Low | Medium | High | Critical
   owner       String?
   mitigation  String?
   status      String   @default("OPEN") // OPEN | MITIGATED | ACCEPTED | CLOSED
@@ -325,29 +330,29 @@ model Soc2RiskItem {
 
 // Incident / Availability Log — for A1 availability criterion
 model Soc2IncidentLog {
-  id           String   @id @default(cuid())
+  id           String    @id @default(cuid())
   title        String
-  incidentType String   @default("AVAILABILITY") // AVAILABILITY | SECURITY | CONFIDENTIALITY
-  severity     String   @default("LOW")  // LOW | MEDIUM | HIGH | CRITICAL
+  incidentType String    @default("AVAILABILITY") // AVAILABILITY | SECURITY | CONFIDENTIALITY
+  severity     String    @default("LOW") // LOW | MEDIUM | HIGH | CRITICAL
   occurredAt   DateTime
   resolvedAt   DateTime?
-  durationMins Int?     // downtime in minutes
+  durationMins Int? // downtime in minutes
   description  String?
   rootCause    String?
   remediation  String?
   reportedBy   String?
-  isResolved   Boolean  @default(false)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  isResolved   Boolean   @default(false)
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
 }
 
 // ─── Amortization Overrides (User-Edited Schedule Rows) ─────────
 model AmortizationOverride {
   id        String  @id @default(cuid())
   projectId String
-  month     Int     // 1-12
-  year      Int     // e.g. 2025
-  charge    Float   // user-set monthly amortization charge
+  month     Int // 1-12
+  year      Int // e.g. 2025
+  charge    Float // user-set monthly amortization charge
   project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
 
   @@unique([projectId, month, year])
@@ -360,8 +365,8 @@ model AmortizationOverride {
 // included/excluded ticket set consistent period over period.
 model JiraImportFilter {
   id            String   @id @default(cuid())
-  importPeriod  String   @unique         // e.g. "February 2026"
-  columnFilters Json                     // { "Issue Type": ["TASK", "BUG"], "Created": ["2026-01", "2026-02"] }
+  importPeriod  String   @unique // e.g. "February 2026"
+  columnFilters Json // { "Issue Type": ["TASK", "BUG"], "Created": ["2026-01", "2026-02"] }
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 }
@@ -369,9 +374,9 @@ model JiraImportFilter {
 // ─── LLM Configuration (singleton — one row, upserted) ───────────
 model LlmConfig {
   id                 String   @id @default("singleton")
-  provider           String   // "openai" | "anthropic" | "gemini"
-  apiKey             String   // stored in DB, admin-only readable
-  model              String?  // e.g. "gpt-4o", "claude-3-5-sonnet-20241022", "gemini-1.5-pro"
-  customSystemPrompt String?  // Admin-edited system instructions; null = use default
+  provider           String // "openai" | "anthropic" | "gemini"
+  apiKey             String // stored in DB, admin-only readable
+  model              String? // e.g. "gpt-4o", "claude-3-5-sonnet-20241022", "gemini-1.5-pro"
+  customSystemPrompt String? // Admin-edited system instructions; null = use default
   updatedAt          DateTime @updatedAt
 }
