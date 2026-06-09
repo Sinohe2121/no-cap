@@ -40,7 +40,10 @@ export async function bambooHr(client: any, action: string, rows: any[]): Promis
     for (const row of rows) {
       if (existingEmails.has(String(row.email).toLowerCase())) { skipped++; continue; }
       try {
-        await m.Developer.create({ name: row.name, email: String(row.email).toLowerCase(), jiraUserId: row.jiraUserId || "", role: row.role || "ENG", monthlySalary: Number(row.monthlySalary) || 0, fringeBenefitRate: 0.25, stockCompAllocation: 0, isActive: true });
+        const jiraUserId = String(row.jiraUserId || "").trim();
+        // jiraUserId is a GSI key — omit when empty (sparse index); DynamoDB
+        // rejects "" for index keys.
+        await m.Developer.create({ name: row.name, email: String(row.email).toLowerCase(), ...(jiraUserId ? { jiraUserId } : {}), role: row.role || "ENG", monthlySalary: Number(row.monthlySalary) || 0, fringeBenefitRate: 0.25, stockCompAllocation: 0, isActive: true });
         imported++;
       } catch { errors.push(row.email); }
     }

@@ -52,10 +52,13 @@ export async function payrollRegisterImport(body: any): Promise<any> {
     // opaque "Developer not found".
     let developer = devByEmail.get(email);
     if (!developer) {
+      const jiraUserId = String(row.jiraUserId || "").trim();
       const res: any = await client.models.Developer.create({
         name: String(row.name || email.split("@")[0]).trim(),
         email,
-        jiraUserId: "",
+        // jiraUserId is a GSI key — only set it when non-empty (sparse index);
+        // DynamoDB rejects "" for index keys.
+        ...(jiraUserId ? { jiraUserId } : {}),
         role: "ENG",
         monthlySalary: 0,
         fringeBenefitRate: fringeBenefitRate,
@@ -127,9 +130,13 @@ export async function rosterCsv(form: FormData): Promise<any> {
       if (!row.email || !row.name) { errors.push(`Missing name/email: ${JSON.stringify(row)}`); continue; }
       const email = row.email.toLowerCase();
       if (existingEmails.has(email)) { skipped++; continue; }
+      const jiraUserId = (row.jiraUserId || "").trim();
       try {
         await client.models.Developer.create({
-          name: row.name.trim(), email, jiraUserId: (row.jiraUserId || "").trim(), role: (row.role || "ENG").toUpperCase(),
+          name: row.name.trim(), email,
+          // GSI key — only set when non-empty (sparse index).
+          ...(jiraUserId ? { jiraUserId } : {}),
+          role: (row.role || "ENG").toUpperCase(),
           monthlySalary: parseFloat(row.monthlySalary) || 0, fringeBenefitRate: parseFloat(row.fringeBenefitRate) || 0.25,
           stockCompAllocation: parseFloat(row.stockCompAllocation) || 0, isActive: true,
         });

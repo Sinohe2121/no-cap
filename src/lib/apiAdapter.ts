@@ -510,19 +510,22 @@ const routes: Route[] = [
   {
     method: "POST",
     re: /^\/api\/developers$/,
-    handler: async ({ body }) =>
-      (
+    handler: async ({ body }) => {
+      const jiraUserId = String(body.jiraUserId || "").trim();
+      return (
         await client.models.Developer.create({
           name: String(body.name).trim(),
           email: String(body.email).trim().toLowerCase(),
-          jiraUserId: String(body.jiraUserId || "").trim(),
+          // GSI key — only set when non-empty (sparse index); DynamoDB rejects "".
+          ...(jiraUserId ? { jiraUserId } : {}),
           role: body.role,
           monthlySalary: Number(body.monthlySalary) || 0,
           fringeBenefitRate: Number(body.fringeBenefitRate) || 0.25,
           stockCompAllocation: Number(body.stockCompAllocation) || 0,
           isActive: true,
         })
-      ).data,
+      ).data;
+    },
   },
   {
     method: "PUT",
@@ -542,14 +545,14 @@ const routes: Route[] = [
           errors.push(`Skipped a row with no email`);
           continue;
         }
-        // Developer requires name/email/jiraUserId/role — the modal only sends
-        // name+email, so fill the rest with the same defaults the single-create
-        // route uses. Without these the create fails validation and the later
-        // payroll import reports "Developer not found".
+        // Developer requires name/email/role — the modal only sends name+email,
+        // so fill role with a default. jiraUserId is a GSI key, so only set it
+        // when non-empty (sparse index); DynamoDB rejects "" for index keys.
+        const jiraUserId = String(r?.jiraUserId || "").trim();
         const res: any = await client.models.Developer.create({
           name: String(r?.name || email.split("@")[0]).trim(),
           email,
-          jiraUserId: String(r?.jiraUserId || "").trim(),
+          ...(jiraUserId ? { jiraUserId } : {}),
           role: String(r?.role || "ENG").toUpperCase(),
           monthlySalary: Number(r?.monthlySalary) || 0,
           fringeBenefitRate: Number(r?.fringeBenefitRate) || 0.25,

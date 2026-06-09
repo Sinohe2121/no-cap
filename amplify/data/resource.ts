@@ -41,7 +41,11 @@ const schema = a.schema({
     .model({
       name: a.string().required(),
       email: a.string().required(),
-      jiraUserId: a.string().required(),
+      // Optional: a developer may have no linked Jira account. This must NOT be
+      // required — it's a GSI key (developersByJiraUserId) and DynamoDB rejects
+      // empty-string values for index keys. Omit it on create when unknown
+      // (sparse index) rather than writing "".
+      jiraUserId: a.string(),
       role: a.string().required(), // ENG | PRODUCT | DESIGN
       monthlySalary: a.float().default(0),
       fringeBenefitRate: a.float().default(0.25),
