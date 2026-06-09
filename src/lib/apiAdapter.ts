@@ -25,6 +25,9 @@ import { teamView } from "./api/teams";
 import { getProject, getProjectTickets, getProjectAmortization, putProjectAmortization, getProjectAuditTrail } from "./api/projectsDetail";
 import { listPeriods, getJournalEntry, getPeriodEntries } from "./api/accounting";
 import { payrollPeriods, payrollPeriod, payrollRegister } from "./api/payroll";
+import { getLogo, search, sbcRegister } from "./api/misc";
+import { getLlmConfig, postLlmConfig, deleteLlmConfig, llmModels } from "./api/adminLlm";
+import { engineeringHealth } from "./api/engineeringHealth";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -362,6 +365,17 @@ const routes: Route[] = [
     },
   },
 
+  // ── Misc: logo, global search, SBC register ──
+  { method: "GET", re: /^\/api\/config\/logo$/, handler: async () => getLogo() },
+  { method: "GET", re: /^\/api\/search$/, handler: async ({ query }) => search(query) },
+  { method: "GET", re: /^\/api\/sbc-register$/, handler: async () => sbcRegister() },
+
+  // ── Admin LLM config + model list ──
+  { method: "GET", re: /^\/api\/admin\/llm-config$/, handler: async () => getLlmConfig() },
+  { method: "POST", re: /^\/api\/admin\/llm-config$/, handler: async ({ body }) => postLlmConfig(body) },
+  { method: "DELETE", re: /^\/api\/admin\/llm-config$/, handler: async () => deleteLlmConfig() },
+  { method: "POST", re: /^\/api\/admin\/llm-models$/, handler: async ({ body }) => llmModels(body) },
+
   // ── Admin: User registry + roles + GlobalConfig (provisioning) ──
   { method: "GET", re: /^\/api\/admin$/, handler: async () => getAdmin() },
   { method: "PUT", re: /^\/api\/admin$/, handler: async ({ body }) => putAdmin(body) },
@@ -373,6 +387,9 @@ const routes: Route[] = [
     re: /^\/api\/dashboard$/,
     handler: async ({ query }) => dashboardHandler(query),
   },
+
+  // ── Engineering health ──
+  { method: "GET", re: /^\/api\/engineering-health$/, handler: async ({ query }) => engineeringHealth(query) },
 
   // ── Developers (list w/ stats, detail, CRUD) ──
   { method: "GET", re: /^\/api\/developers$/, handler: async ({ query }) => listDevelopers(query) },
