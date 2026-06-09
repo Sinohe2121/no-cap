@@ -1,0 +1,86 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+/**
+ * /api/rd-credit/form6765 — ported from src/app/api/rd-credit/form6765.
+ * QRE wage allocation by applied SP × QRE-ticket ratio, plus contract research.
+ */
+import { client, listAll, configValue, isTicketActiveInPeriod } from "./_shared";
+
+export async function form6765(query: URLSearchParams): Promise<any> {
+  const year = parseInt(query.get("year") || String(new Date().getFullYear()), 10);
+  const [fringeRaw, imports, entries, developers, tickets, projects, contractors] = await Promise.all([
+    configValue("FRINGE_BENEFIT_RATE"),
+    listAll(client.models.PayrollImport),
+    listAll(client.models.PayrollEntry),
+    listAll(client.models.Developer),
+    listAll(client.models.JiraTicket),
+    listAll(client.models.Project),
+    listAll(client.models.ContractResearch),
+  ]);
+  const globalFringeRate = fringeRaw ? parseFloat(fringeRaw) : 0.25;
+  const devById = new Map(developers.map((d) => [d.id, d]));
+  const projById = new Map(projects.map((p) => [p.id, p]));
+  const entriesByImport = new Map<string, any[]>();
+  for (const e of entries) { if (e.grossSalary <= 1) continue; const arr = entriesByImport.get(e.payrollImportId) ?? []; arr.push(e); entriesByImport.set(e.payrollImportId, arr); }
+  const yearImports = imports.filter((i) => i.year === year).sort((a, b) => new Date(a.payDate).getTime() - new Date(b.payDate).getTime());
+  const allTickets = tickets.map((t) => ({ ...t, project: t.projectId ? projById.get(t.projectId) ?? null : null }));
+  const yearContractors = contractors.filter((c) => c.year === year).sort((a, b) => String(a.period).localeCompare(String(b.period)));
+  const asActive = (t: any) => ({ importPeriod: t.importPeriod ?? null, resolutionDate: t.resolutionDate ? new Date(t.resolutionDate) : null });
+
+  const ticketQREMap = new Map<string, boolean>();
+  for (const t of allTickets) ticketQREMap.set(t.id, t.isQRE === true ? true : t.isQRE === false ? false : (t.project?.isQRE ?? false));
+
+  const devQRERows: any[] = [];
+  const projectQREMap: Record<string, any> = {};
+  for (const imp of yearImports) {
+    const fringeRate = imp.fringeBenefitRate ?? globalFringeRate;
+    const meetingRate = imp.meetingTimeRate ?? 0;
+    const periodTickets = allTickets.filter((t) => isTicketActiveInPeriod(asActive(t), imp.label));
+    const devTotalSP: Record<string, number> = {};
+    const devQRESP: Record<string, number> = {};
+    for (const t of periodTickets) {
+      if (!t.assigneeId) continue;
+      devTotalSP[t.assigneeId] = (devTotalSP[t.assigneeId] || 0) + t.storyPoints;
+      if (ticketQREMap.get(t.id)) devQRESP[t.assigneeId] = (devQRESP[t.assigneeId] || 0) + t.storyPoints;
+    }
+    for (const entry of entriesByImport.get(imp.id) ?? []) {
+      const dev = devById.get(entry.developerId);
+      if (!dev) continue;
+      const netCost = (entry.grossSalary + entry.grossSalary * fringeRate + (entry.sbcAmount ?? 0)) * (1 - meetingRate);
+      const totalSP = devTotalSP[dev.id] || 0;
+      const qreSP = devQRESP[dev.id] || 0;
+      const qrePct = totalSP > 0 ? qreSP / totalSP : 0;
+      const qreWages = netCost * qrePct;
+      if (qreWages > 0 || totalSP > 0) devQRERows.push({ devId: dev.id, devName: dev.name, role: dev.role, period: imp.label, totalNetCost: netCost, qreWages, qrePct, totalSP, qreSP });
+
+      // project rollup
+      if (totalSP === 0) continue;
+      const devTickets = periodTickets.filter((t) => t.assigneeId === dev.id && ticketQREMap.get(t.id));
+      const byProject: Record<string, number> = {};
+      for (const t of devTickets) { const pid = t.projectId || "__unlinked__"; byProject[pid] = (byProject[pid] || 0) + t.storyPoints; }
+      for (const [pid, sp] of Object.entries(byProject)) {
+        const proj = projById.get(pid);
+        projectQREMap[pid] ??= { projectId: pid, projectName: proj?.name || "Unlinked", isQRE: proj?.isQRE ?? false, qreWages: 0 };
+        projectQREMap[pid].qreWages += netCost * (sp / totalSP);
+      }
+    }
+  }
+
+  const totalQREWages = devQRERows.reduce((s, r) => s + r.qreWages, 0);
+  const totalContractQRE = yearContractors.reduce((s, c) => s + c.amount * c.qrePct, 0);
+  const totalQRE = totalQREWages + totalContractQRE;
+  const devRollup: Record<string, any> = {};
+  for (const r of devQRERows) {
+    devRollup[r.devId] ??= { devId: r.devId, devName: r.devName, role: r.role, totalNetCost: 0, qreWages: 0, qrePct: 0 };
+    devRollup[r.devId].totalNetCost += r.totalNetCost;
+    devRollup[r.devId].qreWages += r.qreWages;
+  }
+  for (const row of Object.values(devRollup) as any[]) row.qrePct = row.totalNetCost > 0 ? row.qreWages / row.totalNetCost : 0;
+
+  return {
+    year, totalQREWages, totalContractQRE, totalQRE, estimatedCredit: totalQRE * 0.14,
+    developers: Object.values(devRollup).sort((a: any, b: any) => b.qreWages - a.qreWages),
+    byPeriod: devQRERows,
+    projects: Object.values(projectQREMap).sort((a: any, b: any) => b.qreWages - a.qreWages),
+    contractors: yearContractors,
+  };
+}

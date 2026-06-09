@@ -13,3 +13,6 @@ declare module "$amplify/env/memo-generate" {
 declare module "$amplify/env/github-webhook" {
   export const env: any;
 }
+declare module "$amplify/env/jira-proxy" {
+  export const env: any;
+}

@@ -25,9 +25,17 @@ import { teamView } from "./api/teams";
 import { getProject, getProjectTickets, getProjectAmortization, putProjectAmortization, getProjectAuditTrail } from "./api/projectsDetail";
 import { listPeriods, getJournalEntry, getPeriodEntries } from "./api/accounting";
 import { payrollPeriods, payrollPeriod, payrollRegister } from "./api/payroll";
+import { rollForward, financialReport, quarterlyPl, payrollAudit } from "./api/accountingReports";
+import { costAllocation, ticketMatrix } from "./api/costAllocation";
+import { periodProjects } from "./api/wizard";
+import { form6765 } from "./api/rdCredit";
+import { auditAnomalies, auditPack } from "./api/audit";
+import { memosLiveData } from "./api/memosLiveData";
 import { getLogo, search, sbcRegister } from "./api/misc";
 import { getLlmConfig, postLlmConfig, deleteLlmConfig, llmModels } from "./api/adminLlm";
 import { engineeringHealth } from "./api/engineeringHealth";
+import { slugReport, portfolio, forecast, amortizationSchedule, budgetVsActuals, patchBudgetTarget, periodComparison } from "./api/reports";
+import { getJiraConfig, saveJiraConfig, getJiraLastSync, jiraProxy } from "./api/jira";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -233,6 +241,8 @@ const routes: Route[] = [
     re: /^\/api\/memos$/,
     handler: async ({ body }) => ({ memo: (await client.models.PolicyMemo.create(body)).data }),
   },
+  // memos/live-data before memos/:id so the static path isn't shadowed.
+  { method: "GET", re: /^\/api\/memos\/live-data$/, handler: async ({ query }) => memosLiveData(query) },
   {
     method: "GET",
     re: /^\/api\/memos\/(?<id>[^/]+)$/,
@@ -303,6 +313,24 @@ const routes: Route[] = [
       return DEFAULT_RULES;
     },
   },
+
+  // ── Jira integration ──
+  // Data-only (GlobalConfig read/write) run client-side here; the credential-
+  // bearing actions (test/fields/sync/sync-users) can't run in the browser
+  // (CORS to *.atlassian.net) so they delegate to the jira-proxy Lambda.
+  { method: "GET", re: /^\/api\/integrations\/jira-config$/, handler: async () => getJiraConfig() },
+  {
+    method: "POST",
+    re: /^\/api\/integrations\/jira-config$/,
+    handler: async ({ query, body }) => {
+      const action = query.get("action");
+      if (action === "test" || action === "fields") return jiraProxy(action);
+      return saveJiraConfig(body);
+    },
+  },
+  { method: "GET", re: /^\/api\/integrations\/jira-sync$/, handler: async () => getJiraLastSync() },
+  { method: "POST", re: /^\/api\/integrations\/jira-sync$/, handler: async () => jiraProxy("sync") },
+  { method: "POST", re: /^\/api\/integrations\/jira\/sync-users$/, handler: async () => jiraProxy("sync-users") },
 
   // ── R&D contract research entries ──
   {
@@ -390,6 +418,27 @@ const routes: Route[] = [
 
   // ── Engineering health ──
   { method: "GET", re: /^\/api\/engineering-health$/, handler: async ({ query }) => engineeringHealth(query) },
+
+  // ── Audit & Compliance (data views; export + AI commentary are follow-ups) ──
+  { method: "GET", re: /^\/api\/audit\/anomalies$/, handler: async () => auditAnomalies() },
+  { method: "GET", re: /^\/api\/audit\/pack$/, handler: async ({ query }) => auditPack(query) },
+
+  // ── Cost allocation + ticket matrix ──
+  { method: "GET", re: /^\/api\/cost-allocation\/ticket-matrix$/, handler: async () => ticketMatrix() },
+  { method: "GET", re: /^\/api\/cost-allocation$/, handler: async () => costAllocation() },
+
+  // ── Wizard period projects + R&D Form 6765 ──
+  { method: "GET", re: /^\/api\/wizard\/period-projects$/, handler: async ({ query }) => periodProjects(query) },
+  { method: "GET", re: /^\/api\/rd-credit\/form6765$/, handler: async ({ query }) => form6765(query) },
+
+  // ── Reports (static report paths before the :slug dispatcher) ──
+  { method: "GET", re: /^\/api\/reports\/portfolio$/, handler: async ({ query }) => portfolio(query) },
+  { method: "GET", re: /^\/api\/reports\/forecast$/, handler: async () => forecast() },
+  { method: "GET", re: /^\/api\/reports\/amortization-schedule$/, handler: async ({ query }) => amortizationSchedule(query) },
+  { method: "GET", re: /^\/api\/reports\/budget-vs-actuals$/, handler: async () => budgetVsActuals() },
+  { method: "PATCH", re: /^\/api\/reports\/budget-vs-actuals$/, handler: async ({ body }) => patchBudgetTarget(body) },
+  { method: "GET", re: /^\/api\/reports\/period-comparison$/, handler: async ({ query }) => periodComparison(query) },
+  { method: "GET", re: /^\/api\/reports\/(?<slug>[^/]+)$/, handler: async ({ params }) => slugReport(params.slug) },
 
   // ── Developers (list w/ stats, detail, CRUD) ──
   { method: "GET", re: /^\/api\/developers$/, handler: async ({ query }) => listDevelopers(query) },
@@ -488,8 +537,12 @@ const routes: Route[] = [
   // ── Team view ──
   { method: "GET", re: /^\/api\/teams$/, handler: async ({ query }) => teamView(query) },
 
-  // ── Accounting view endpoints (periods before :id so it isn't shadowed) ──
+  // ── Accounting view endpoints (specific paths before :id so they aren't shadowed) ──
   { method: "GET", re: /^\/api\/accounting\/periods$/, handler: async () => listPeriods() },
+  { method: "GET", re: /^\/api\/accounting\/roll-forward$/, handler: async ({ query }) => rollForward(query) },
+  { method: "GET", re: /^\/api\/accounting\/financial-report$/, handler: async ({ query }) => financialReport(query) },
+  { method: "GET", re: /^\/api\/accounting\/quarterly-pl$/, handler: async ({ query }) => quarterlyPl(query) },
+  { method: "GET", re: /^\/api\/accounting\/payroll-audit$/, handler: async ({ query }) => payrollAudit(query) },
   { method: "GET", re: /^\/api\/accounting\/(?<id>[^/]+)\/entries$/, handler: async ({ params }) => getPeriodEntries(params.id) },
   { method: "GET", re: /^\/api\/accounting\/(?<id>[^/]+)$/, handler: async ({ params }) => getJournalEntry(params.id) },
 

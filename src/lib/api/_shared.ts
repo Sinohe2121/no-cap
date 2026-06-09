@@ -73,6 +73,16 @@ export async function loadCapitalizableStatuses(): Promise<string[]> {
   return ["DEV", "LIVE"];
 }
 
+/** Enumerate period labels from (targetYear - lookback) Jan through target month/year. */
+export function periodLabelsThrough(targetYear: number, targetMonth: number, lookbackYears = 10): string[] {
+  const labels: string[] = [];
+  for (let y = targetYear - lookbackYears; y <= targetYear; y++) {
+    const monthCap = y === targetYear ? targetMonth : 12;
+    for (let m = 1; m <= monthCap; m++) labels.push(formatPeriodLabel(m, y));
+  }
+  return labels;
+}
+
 /** Payroll labels that ALSO have a Jira ticket import (qualifying periods). */
 export async function getQualifyingPeriodLabels(): Promise<Set<string>> {
   const [imports, tickets] = await Promise.all([
@@ -87,6 +97,43 @@ export async function getQualifyingPeriodLabels(): Promise<Set<string>> {
 
 export const computeLoadedCost = (salary: number, fringeRate: number, sbc: number): number =>
   salary + salary * fringeRate + sbc;
+
+// ── Classification (ported from src/lib/classification.ts) ──
+export interface CapRule { priority: number; issueType: string; projectStatus: string; projectCapitalizable: boolean | null; action: string }
+const DEFAULT_RULES: CapRule[] = [
+  { priority: 1, issueType: "BUG", projectStatus: "ANY", projectCapitalizable: null, action: "EXPENSE" },
+  { priority: 2, issueType: "STORY", projectStatus: "ANY", projectCapitalizable: true, action: "CAPITALIZE" },
+  { priority: 3, issueType: "ANY", projectStatus: "ANY", projectCapitalizable: null, action: "EXPENSE" },
+];
+
+export async function loadClassificationRules(): Promise<CapRule[]> {
+  const value = await configValue("classification_rules");
+  if (!value) return DEFAULT_RULES;
+  try {
+    const parsed = JSON.parse(value);
+    if (Array.isArray(parsed) && parsed.length > 0) return [...parsed].sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0));
+  } catch { /* fall through */ }
+  return DEFAULT_RULES;
+}
+
+export function classifyTicket(rules: CapRule[], ticket: { issueType: string }, project: { status: string; isCapitalizable: boolean } | null, capitalizableStatuses?: readonly string[]): "CAPITALIZE" | "EXPENSE" {
+  if (!project) return "EXPENSE";
+  const ticketType = (ticket.issueType || "").toUpperCase();
+  const projStatus = (project.status || "").toUpperCase();
+  const projCap = !!project.isCapitalizable;
+  let decision: "CAPITALIZE" | "EXPENSE" = "EXPENSE";
+  for (const rule of rules) {
+    const rt = (rule.issueType || "ANY").toUpperCase();
+    const rs = (rule.projectStatus || "ANY").toUpperCase();
+    if (rt !== "ANY" && rt !== ticketType) continue;
+    if (rs !== "ANY" && rs !== projStatus) continue;
+    if (rule.projectCapitalizable !== null && rule.projectCapitalizable !== projCap) continue;
+    decision = rule.action === "CAPITALIZE" ? "CAPITALIZE" : "EXPENSE";
+    break;
+  }
+  if (decision === "CAPITALIZE" && capitalizableStatuses && !capitalizableStatuses.map((s) => s.toUpperCase()).includes(projStatus)) return "EXPENSE";
+  return decision;
+}
 
 /** Project-level straight-line amortization (ported from src/lib/calculations.ts). */
 export function calculateAmortization(
