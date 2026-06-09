@@ -37,6 +37,8 @@ import { getLlmConfig, postLlmConfig, deleteLlmConfig, llmModels } from "./api/a
 import { engineeringHealth } from "./api/engineeringHealth";
 import { slugReport, portfolio, forecast, amortizationSchedule, budgetVsActuals, patchBudgetTarget, periodComparison } from "./api/reports";
 import { getJiraConfig, saveJiraConfig, getJiraLastSync, jiraProxy } from "./api/jira";
+import { githubEvents, githubRepos, addGithubRepo, deleteGithubRepo, patchGithubRepo, githubSyncStatus } from "./api/github";
+import { getBambooConfig, saveBambooConfig } from "./api/bamboohr";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -344,6 +346,36 @@ const routes: Route[] = [
     },
   },
   { method: "POST", re: /^\/api\/integrations\/jira\/sync-users$/, handler: async () => jiraProxy("sync-users") },
+
+  // ── GitHub integration (events/repos data; sync → github-sync Lambda) ──
+  { method: "GET", re: /^\/api\/integrations\/github\/events$/, handler: async ({ query }) => githubEvents(query) },
+  { method: "GET", re: /^\/api\/integrations\/github\/repos$/, handler: async () => githubRepos() },
+  { method: "POST", re: /^\/api\/integrations\/github\/repos$/, handler: async ({ body }) => addGithubRepo(body) },
+  { method: "DELETE", re: /^\/api\/integrations\/github\/repos$/, handler: async ({ body }) => deleteGithubRepo(body) },
+  { method: "PATCH", re: /^\/api\/integrations\/github\/repos$/, handler: async ({ body }) => patchGithubRepo(body) },
+  { method: "GET", re: /^\/api\/integrations\/github\/sync$/, handler: async () => githubSyncStatus() },
+  {
+    method: "POST",
+    re: /^\/api\/integrations\/github\/sync$/,
+    handler: async () => {
+      const r: any = await client.mutations.githubSync({});
+      if (r?.errors?.length) throw new Error(r.errors[0]?.message ?? "GitHub sync failed");
+      return r.data;
+    },
+  },
+
+  // ── BambooHR integration (config data; directory sync → bamboohr Lambda) ──
+  { method: "GET", re: /^\/api\/integrations\/bamboohr-config$/, handler: async () => getBambooConfig() },
+  { method: "POST", re: /^\/api\/integrations\/bamboohr-config$/, handler: async ({ body }) => saveBambooConfig(body) },
+  {
+    method: "POST",
+    re: /^\/api\/integrations\/bamboohr$/,
+    handler: async ({ body }) => {
+      const r: any = await client.mutations.bambooHr({ action: body?.action || "preview", rows: body?.rows ? JSON.stringify(body.rows) : null });
+      if (r?.errors?.length) throw new Error(r.errors[0]?.message ?? "BambooHR request failed");
+      return r.data;
+    },
+  },
 
   // ── R&D contract research entries ──
   {

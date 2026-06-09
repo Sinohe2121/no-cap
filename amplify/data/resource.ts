@@ -5,6 +5,8 @@ import { githubWebhook } from "../functions/github-webhook/resource";
 import { jiraProxy } from "../functions/jira-proxy/resource";
 import { periodClose } from "../functions/period-close/resource";
 import { fluxAnalysis } from "../functions/flux-analysis/resource";
+import { githubSync } from "../functions/github-sync/resource";
+import { bamboohr } from "../functions/bamboohr/resource";
 
 /**
  * no-cap data model — ported from the pre-workbench Prisma/Postgres schema
@@ -393,6 +395,10 @@ const schema = a.schema({
     .returns(a.json())
     .handler(a.handler.function(fluxAnalysis))
     .authorization((allow) => [allow.authenticated()]),
+
+  // ─── Custom mutations: GitHub PR sync + BambooHR directory (Lambda-backed) ──
+  githubSync: a.mutation().arguments({}).returns(a.json()).handler(a.handler.function(githubSync)).authorization((allow) => [allow.authenticated()]),
+  bambooHr: a.mutation().arguments({ action: a.string().required(), rows: a.json() }).returns(a.json()).handler(a.handler.function(bamboohr)).authorization((allow) => [allow.authenticated()]),
 })
   // Grant the Lambdas access to all models (schema-level; per-model
   // allow.authenticated() still governs browser/client access).
@@ -403,6 +409,8 @@ const schema = a.schema({
     allow.resource(jiraProxy),
     allow.resource(periodClose),
     allow.resource(fluxAnalysis),
+    allow.resource(githubSync),
+    allow.resource(bamboohr),
   ]);
 
 export type Schema = ClientSchema<typeof schema>;

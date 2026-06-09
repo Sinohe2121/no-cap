@@ -22,3 +22,9 @@ declare module "$amplify/env/period-close" {
 declare module "$amplify/env/flux-analysis" {
   export const env: any;
 }
+declare module "$amplify/env/github-sync" {
+  export const env: any;
+}
+declare module "$amplify/env/bamboohr" {
+  export const env: any;
+}
