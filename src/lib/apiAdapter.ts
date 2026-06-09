@@ -40,6 +40,7 @@ import { getJiraConfig, saveJiraConfig, getJiraLastSync, jiraProxy } from "./api
 import { githubEvents, githubRepos, addGithubRepo, deleteGithubRepo, patchGithubRepo, githubSyncStatus } from "./api/github";
 import { getBambooConfig, saveBambooConfig } from "./api/bamboohr";
 import { logicFlow } from "./api/logicFlow";
+import { auditExport } from "./api/auditExport";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -471,6 +472,7 @@ const routes: Route[] = [
   { method: "GET", re: /^\/api\/audit\/commentary$/, handler: async ({ query }) => auditCommentary(query) },
   { method: "GET", re: /^\/api\/audit\/asu-report$/, handler: async () => asuReport() },
   { method: "GET", re: /^\/api\/logic-flow$/, handler: async () => logicFlow() },
+  { method: "GET", re: /^\/api\/audit\/export$/, handler: async ({ query }) => auditExport(query) },
 
   // ── AI flux/variance analysis → flux-analysis Lambda ──
   {
@@ -678,6 +680,14 @@ export function installApiAdapter() {
           body,
           method,
         });
+        // Handlers may return a raw text body (e.g. a CSV download).
+        if (payload && typeof payload === "object" && "__csv" in payload) {
+          const p = payload as { __csv: string; __filename?: string };
+          return new Response(p.__csv, {
+            status: 200,
+            headers: { "content-type": "text/csv; charset=utf-8", ...(p.__filename ? { "content-disposition": `attachment; filename="${p.__filename}"` } : {}) },
+          });
+        }
         // Handlers may set __status to override the default status code.
         if (payload && typeof payload === "object" && "__status" in payload) {
           const { __status, ...rest } = payload as Record<string, unknown>;

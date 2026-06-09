@@ -135,6 +135,24 @@ export function classifyTicket(rules: CapRule[], ticket: { issueType: string }, 
   return decision;
 }
 
+/** Ticket-level straight-line amortization (ported from src/lib/calculations.ts). */
+export function calculateTicketAmortization(
+  allocatedAmount: number, amortizationMonths: number, resolutionDate: Date, asOfDate: Date,
+): { monthlyAmortization: number; totalAmortization: number; nbv: number; monthsElapsed: number; currentPeriodCharge: number } {
+  if (allocatedAmount <= 0 || amortizationMonths <= 0) return { monthlyAmortization: 0, totalAmortization: 0, nbv: 0, monthsElapsed: 0, currentPeriodCharge: 0 };
+  const amortStart = new Date(resolutionDate.getFullYear(), resolutionDate.getMonth() + 1, 1);
+  if (asOfDate < amortStart) return { monthlyAmortization: 0, totalAmortization: 0, nbv: allocatedAmount, monthsElapsed: 0, currentPeriodCharge: 0 };
+  const monthlyAmortization = allocatedAmount / amortizationMonths;
+  const uncapped = Math.max(0, (asOfDate.getFullYear() - amortStart.getFullYear()) * 12 + (asOfDate.getMonth() - amortStart.getMonth()) + 1);
+  const capped = Math.min(uncapped, amortizationMonths);
+  const totalAmortization = monthlyAmortization * capped;
+  const nbv = Math.max(0, allocatedAmount - totalAmortization);
+  let currentPeriodCharge = 0;
+  if (uncapped >= 1 && uncapped < amortizationMonths) currentPeriodCharge = monthlyAmortization;
+  else if (uncapped === amortizationMonths) currentPeriodCharge = allocatedAmount - monthlyAmortization * (amortizationMonths - 1);
+  return { monthlyAmortization, totalAmortization, nbv, monthsElapsed: capped, currentPeriodCharge };
+}
+
 /** Project-level straight-line amortization (ported from src/lib/calculations.ts). */
 export function calculateAmortization(
   accumulatedCost: number,
