@@ -1,0 +1,89 @@
+/**
+ * Shared client-side helpers for the /api adapter endpoint handlers
+ * (src/lib/api/*). These reproduce the data-access + period logic the old
+ * Next.js routes had, running in the browser against the Amplify Data client.
+ */
+import { client } from "@/client";
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+export { client };
+
+/** Paginate an Amplify model .list() to completion. */
+export async function listAll(model: any, options: Record<string, any> = {}): Promise<any[]> {
+  const out: any[] = [];
+  let nextToken: string | null | undefined = undefined;
+  do {
+    const res: any = await model.list({ ...options, nextToken, limit: 1000 });
+    if (res?.data) out.push(...res.data);
+    nextToken = res?.nextToken;
+  } while (nextToken);
+  return out;
+}
+
+export async function configValue(key: string): Promise<string | null> {
+  const res = await client.models.GlobalConfig.list({ filter: { key: { eq: key } }, limit: 1 });
+  return res?.data?.[0]?.value ?? null;
+}
+
+export const MONTH_NAMES = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+] as const;
+
+export function formatPeriodLabel(month: number, year: number): string {
+  return `${MONTH_NAMES[month - 1]} ${year}`;
+}
+
+export function parsePeriodLabel(label: string): { year: number; month: number } | null {
+  const m = label.match(/^(\w+)\s+(\d{4})$/);
+  if (!m) return null;
+  const idx = MONTH_NAMES.findIndex((x) => x === m[1]);
+  if (idx < 0) return null;
+  const year = parseInt(m[2], 10);
+  if (!Number.isFinite(year)) return null;
+  return { year, month: idx + 1 };
+}
+
+/** Matches src/lib/periodTickets.isTicketActiveInPeriod. */
+export function isTicketActiveInPeriod(
+  ticket: { importPeriod: string | null; resolutionDate: Date | null },
+  label: string,
+): boolean {
+  if (!ticket.importPeriod) return false;
+  const target = parsePeriodLabel(label);
+  const tp = parsePeriodLabel(ticket.importPeriod);
+  if (!target || !tp) return ticket.importPeriod === label;
+  if (tp.year > target.year) return false;
+  if (tp.year === target.year && tp.month > target.month) return false;
+  if (!ticket.resolutionDate) return true;
+  return ticket.resolutionDate >= new Date(target.year, target.month - 1, 1);
+}
+
+export async function loadCapitalizableStatuses(): Promise<string[]> {
+  const value = await configValue("CAPITALIZABLE_STATUSES");
+  const ALL = ["PLANNING", "DEV", "LIVE", "RETIRED"];
+  if (!value) return ["DEV", "LIVE"];
+  try {
+    const parsed = JSON.parse(value);
+    if (Array.isArray(parsed)) return parsed.map((s) => String(s).toUpperCase()).filter((s) => ALL.includes(s));
+  } catch {
+    /* fall through */
+  }
+  return ["DEV", "LIVE"];
+}
+
+/** Payroll labels that ALSO have a Jira ticket import (qualifying periods). */
+export async function getQualifyingPeriodLabels(): Promise<Set<string>> {
+  const [imports, tickets] = await Promise.all([
+    listAll(client.models.PayrollImport),
+    listAll(client.models.JiraTicket),
+  ]);
+  const ticketLabels = new Set(tickets.map((t) => t.importPeriod).filter(Boolean));
+  const out = new Set<string>();
+  for (const imp of imports) if (ticketLabels.has(imp.label)) out.add(imp.label);
+  return out;
+}
+
+export const computeLoadedCost = (salary: number, fringeRate: number, sbc: number): number =>
+  salary + salary * fringeRate + sbc;

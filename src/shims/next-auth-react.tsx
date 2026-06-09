@@ -8,7 +8,8 @@
  * follow-up — see PR body.
  */
 import { useEffect, useState, type ReactNode } from "react";
-import { fetchUserAttributes, signInWithRedirect, signOut as amplifySignOut } from "aws-amplify/auth";
+import { signInWithRedirect, signOut as amplifySignOut } from "aws-amplify/auth";
+import { resolveAccess } from "@/lib/access";
 
 export interface SessionUser {
   name?: string | null;
@@ -30,16 +31,13 @@ export function useSession(): { data: Session | null; status: Status } {
 
   useEffect(() => {
     let active = true;
-    fetchUserAttributes()
-      .then((attrs) => {
+    resolveAccess()
+      .then((info) => {
         if (!active) return;
-        const name =
-          attrs.name ||
-          [attrs.given_name, attrs.family_name].filter(Boolean).join(" ") ||
-          attrs.email ||
-          null;
-        setData({ user: { name, email: attrs.email ?? null, role: "ADMIN" } });
-        setStatus("authenticated");
+        // Role comes from the User registry (default VIEWER). Auth shim's
+        // session.user.role gates admin-only UI throughout the app.
+        setData({ user: { name: info.name || null, email: info.email || null, role: info.role } });
+        setStatus(info.email ? "authenticated" : "unauthenticated");
       })
       .catch(() => {
         if (!active) return;

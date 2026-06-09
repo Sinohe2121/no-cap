@@ -16,6 +16,10 @@
  * "not yet ported" is visible rather than a silent 404.
  */
 import { client } from "@/client";
+import { dashboardHandler } from "./api/dashboard";
+import { listDevelopers, getDeveloper } from "./api/developers";
+import { listProjects, costByType } from "./api/projects";
+import { getAdmin, putAdmin, postAdmin } from "./api/admin";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -350,6 +354,102 @@ const routes: Route[] = [
         };
       }
       return { fiscalYearStartMonth, periodBounds };
+    },
+  },
+
+  // ── Admin: User registry + roles + GlobalConfig (provisioning) ──
+  { method: "GET", re: /^\/api\/admin$/, handler: async () => getAdmin() },
+  { method: "PUT", re: /^\/api\/admin$/, handler: async ({ body }) => putAdmin(body) },
+  { method: "POST", re: /^\/api\/admin$/, handler: async ({ body }) => postAdmin(body) },
+
+  // ── Dashboard aggregation (client-side, ported from /api/dashboard) ──
+  {
+    method: "GET",
+    re: /^\/api\/dashboard$/,
+    handler: async ({ query }) => dashboardHandler(query),
+  },
+
+  // ── Developers (list w/ stats, detail, CRUD) ──
+  { method: "GET", re: /^\/api\/developers$/, handler: async ({ query }) => listDevelopers(query) },
+  {
+    method: "POST",
+    re: /^\/api\/developers$/,
+    handler: async ({ body }) =>
+      (
+        await client.models.Developer.create({
+          name: String(body.name).trim(),
+          email: String(body.email).trim().toLowerCase(),
+          jiraUserId: String(body.jiraUserId || "").trim(),
+          role: body.role,
+          monthlySalary: Number(body.monthlySalary) || 0,
+          fringeBenefitRate: Number(body.fringeBenefitRate) || 0.25,
+          stockCompAllocation: Number(body.stockCompAllocation) || 0,
+          isActive: true,
+        })
+      ).data,
+  },
+  {
+    method: "PUT",
+    re: /^\/api\/developers$/,
+    handler: async ({ body }) => (await client.models.Developer.update(body)).data,
+  },
+  {
+    method: "POST",
+    re: /^\/api\/developers\/bulk-create$/,
+    handler: async ({ body }) => {
+      const rows = Array.isArray(body) ? body : body?.developers ?? [];
+      const created = [];
+      for (const r of rows) created.push((await client.models.Developer.create(r)).data);
+      return { created: created.length };
+    },
+  },
+  { method: "GET", re: /^\/api\/developers\/(?<id>[^/]+)$/, handler: async ({ params }) => getDeveloper(params.id) },
+  {
+    method: "PATCH",
+    re: /^\/api\/developers\/(?<id>[^/]+)$/,
+    handler: async ({ params, body }) => (await client.models.Developer.update({ id: params.id, ...body })).data,
+  },
+
+  // ── Projects (list w/ posted-JE rollups, cost-by-type, CRUD) ──
+  { method: "GET", re: /^\/api\/projects$/, handler: async () => listProjects() },
+  { method: "GET", re: /^\/api\/projects\/cost-by-type$/, handler: async ({ query }) => costByType(query) },
+  {
+    method: "POST",
+    re: /^\/api\/projects$/,
+    handler: async ({ body }) => {
+      const epicKey = body.epicKey || `LEGACY-${String(Math.floor(performance.now())).slice(-5)}`;
+      const project = (
+        await client.models.Project.create({
+          name: body.name,
+          description: body.description || null,
+          epicKey,
+          status: body.status,
+          isCapitalizable: body.isCapitalizable,
+          amortizationMonths: body.amortizationMonths,
+          startDate: body.startDate ? new Date(body.startDate).toISOString() : null,
+          launchDate: body.launchDate ? new Date(body.launchDate).toISOString() : null,
+          startingBalance: body.startingBalance,
+          startingAmortization: body.startingAmortization,
+          ...(body.parentProjectId && { parentProjectId: body.parentProjectId }),
+        })
+      ).data;
+      if (Array.isArray(body.amortizationSchedule) && body.amortizationSchedule.length && project) {
+        for (const row of body.amortizationSchedule)
+          await client.models.AmortizationOverride.create({ projectId: project.id, month: row.month, year: row.year, charge: row.charge });
+      }
+      return project;
+    },
+  },
+  {
+    method: "PUT",
+    re: /^\/api\/projects$/,
+    handler: async ({ body }) => {
+      const data: any = { id: body.id };
+      for (const k of ["name", "description", "status", "isCapitalizable", "overrideReason", "startingBalance", "startingAmortization", "amortizationMonths", "mgmtAuthorized", "probableToComplete", "isQRE"])
+        if (body[k] !== undefined) data[k] = body[k];
+      if (body.startDate !== undefined) data.startDate = body.startDate ? new Date(body.startDate).toISOString() : null;
+      if (body.launchDate !== undefined) data.launchDate = body.launchDate ? new Date(body.launchDate).toISOString() : null;
+      return (await client.models.Project.update(data)).data;
     },
   },
 
