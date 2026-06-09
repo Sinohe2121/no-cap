@@ -37,21 +37,49 @@ export async function payrollRegisterImport(body: any): Promise<any> {
     devByEmail.set(String(d.email).trim().toLowerCase(), d);
   }
 
-  let imported = 0, skipped = 0;
+  let imported = 0, skipped = 0, createdDevs = 0;
   const errors: string[] = [];
   for (const row of rows ?? []) {
     const email = (row.email || "").trim().toLowerCase();
     const grossSalary = parseFloat(String(row.grossSalary).replace(/[$,\s]/g, "")) || 0;
     const sbcAmount = parseFloat(String(row.sbcAmount || "0").replace(/[$,\s]/g, "")) || 0;
     if (!email) { skipped++; continue; }
-    const developer = devByEmail.get(email);
-    if (!developer) { errors.push(`Developer not found: ${email}`); skipped++; continue; }
+
+    // Self-healing: if a developer isn't on the roster, create the profile from
+    // the CSV row rather than failing. Developer requires name/email/jiraUserId/
+    // role — supply the missing two with sensible defaults. If the create
+    // genuinely fails (auth/validation), surface the REAL reason instead of an
+    // opaque "Developer not found".
+    let developer = devByEmail.get(email);
+    if (!developer) {
+      const res: any = await client.models.Developer.create({
+        name: String(row.name || email.split("@")[0]).trim(),
+        email,
+        jiraUserId: "",
+        role: "ENG",
+        monthlySalary: 0,
+        fringeBenefitRate: fringeBenefitRate,
+        stockCompAllocation: 0,
+        isActive: true,
+      });
+      if (res?.errors?.length || !res?.data) {
+        const msg = res?.errors?.map((e: any) => e?.message).filter(Boolean).join("; ") || "create returned no data";
+        errors.push(`Could not create developer ${email}: ${msg}`);
+        skipped++;
+        continue;
+      }
+      developer = res.data;
+      devByEmail.set(email, developer);
+      createdDevs++;
+    }
+
     const existing = entryByDev.get(developer.id);
     if (existing) await client.models.PayrollEntry.update({ id: existing.id, grossSalary, sbcAmount });
     else await client.models.PayrollEntry.create({ developerId: developer.id, payrollImportId: payrollImport!.id, grossSalary, sbcAmount });
     imported++;
   }
-  return { message: `Imported ${imported} entries, skipped ${skipped}`, imported, skipped, errors, payrollImportId: payrollImport!.id };
+  const message = `Imported ${imported} entries${createdDevs ? `, created ${createdDevs} developers` : ""}, skipped ${skipped}`;
+  return { message, imported, skipped, createdDevs, errors, payrollImportId: payrollImport!.id };
 }
 
 // POST /api/integrations/payroll-upload — { data[] } (updates existing developers)
