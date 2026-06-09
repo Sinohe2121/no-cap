@@ -31,6 +31,7 @@ import { periodProjects } from "./api/wizard";
 import { form6765 } from "./api/rdCredit";
 import { auditAnomalies, auditPack } from "./api/audit";
 import { memosLiveData } from "./api/memosLiveData";
+import { payrollRegisterImport, payrollUpload, rosterCsv } from "./api/imports";
 import { getLogo, search, sbcRegister } from "./api/misc";
 import { getLlmConfig, postLlmConfig, deleteLlmConfig, llmModels } from "./api/adminLlm";
 import { engineeringHealth } from "./api/engineeringHealth";
@@ -550,6 +551,11 @@ const routes: Route[] = [
   { method: "GET", re: /^\/api\/payroll-register\/periods$/, handler: async () => payrollPeriods() },
   { method: "GET", re: /^\/api\/payroll-register\/period$/, handler: async ({ query }) => payrollPeriod(query.get("id") ?? "") },
   { method: "GET", re: /^\/api\/payroll-register$/, handler: async () => payrollRegister() },
+  { method: "POST", re: /^\/api\/payroll-register\/import$/, handler: async ({ body }) => payrollRegisterImport(body) },
+
+  // ── CSV imports (roster + payroll developer updates) ──
+  { method: "POST", re: /^\/api\/integrations\/payroll-upload$/, handler: async ({ body }) => payrollUpload(body) },
+  { method: "POST", re: /^\/api\/integrations\/roster-csv$/, handler: async ({ body }) => rosterCsv(body as FormData) },
 
   // ── Accounting period costs → period-costs Lambda (custom query) ──
   {
@@ -593,7 +599,9 @@ export function installApiAdapter() {
 
     const method = (init?.method ?? "GET").toUpperCase();
     let body: any = undefined;
-    if (init?.body && typeof init.body === "string") {
+    if (init?.body instanceof FormData) {
+      body = init.body; // multipart (file uploads) — handlers read fields off the FormData
+    } else if (init?.body && typeof init.body === "string") {
       try {
         body = JSON.parse(init.body);
       } catch {
@@ -612,6 +620,11 @@ export function installApiAdapter() {
           body,
           method,
         });
+        // Handlers may set __status to override the default status code.
+        if (payload && typeof payload === "object" && "__status" in payload) {
+          const { __status, ...rest } = payload as Record<string, unknown>;
+          return jsonResponse(rest, Number(__status));
+        }
         return jsonResponse(payload, method === "POST" ? 201 : 200);
       } catch (e) {
         return jsonResponse({ error: (e as Error).message || "Adapter error" }, 500);
