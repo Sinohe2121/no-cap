@@ -16,6 +16,7 @@
  * "not yet ported" is visible rather than a silent 404.
  */
 import { client } from "@/client";
+import { findGlobalConfig } from "./api/_shared";
 import { dashboardHandler } from "./api/dashboard";
 import { listDevelopers, getDeveloper } from "./api/developers";
 import { listProjects, costByType } from "./api/projects";
@@ -78,9 +79,11 @@ const DEFAULT_RULES = [
   { priority: 3, issueType: "ANY", projectStatus: "ANY", projectCapitalizable: null, action: "EXPENSE" },
 ];
 
-/** Upsert a GlobalConfig row by its unique `key` (no native upsert → find-then-write). */
+/** Upsert a GlobalConfig row by its unique `key` (no native upsert → find-then-write).
+ *  Uses findGlobalConfig (paginated filtered scan) — a `limit: 1` filtered list reads
+ *  only the first row in the table and misses the match, causing duplicate creates. */
 async function upsertConfig(key: string, value: string, label: string): Promise<void> {
-  const existing = (await client.models.GlobalConfig.list({ filter: { key: { eq: key } }, limit: 1 })).data?.[0];
+  const existing = await findGlobalConfig(key);
   if (existing) await client.models.GlobalConfig.update({ id: existing.id, value });
   else await client.models.GlobalConfig.create({ key, value, label });
 }

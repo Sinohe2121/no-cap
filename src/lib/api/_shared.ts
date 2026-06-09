@@ -21,9 +21,22 @@ export async function listAll(model: any, options: Record<string, any> = {}): Pr
   return out;
 }
 
+/**
+ * Find a single GlobalConfig row by its unique `key`.
+ *
+ * Do NOT use `.list({ filter: { key: { eq } }, limit: 1 })` for this: DynamoDB
+ * applies `limit` to the number of rows SCANNED *before* the filter runs, so
+ * `limit: 1` reads only the first row in the table and returns empty (plus an
+ * ignored nextToken) whenever the target isn't that row. `listAll` paginates the
+ * filtered scan to completion, so the match is always found regardless of order.
+ */
+export async function findGlobalConfig(key: string): Promise<any | null> {
+  const rows = await listAll(client.models.GlobalConfig, { filter: { key: { eq: key } } });
+  return rows[0] ?? null;
+}
+
 export async function configValue(key: string): Promise<string | null> {
-  const res = await client.models.GlobalConfig.list({ filter: { key: { eq: key } }, limit: 1 });
-  return res?.data?.[0]?.value ?? null;
+  return (await findGlobalConfig(key))?.value ?? null;
 }
 
 export const MONTH_NAMES = [

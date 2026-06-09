@@ -9,7 +9,7 @@
  *    *.atlassian.net directly): test connection, list fields, ticket sync,
  *    user-id sync. These map to the `jiraProxy(action)` custom mutation.
  */
-import { client, listAll } from "./_shared";
+import { client, listAll, findGlobalConfig } from "./_shared";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -90,7 +90,7 @@ export async function saveJiraConfig(body: Record<string, any>): Promise<any> {
 
 /** GET /api/integrations/jira-sync — last sync timestamp. */
 export async function getJiraLastSync(): Promise<any> {
-  const row = (await client.models.GlobalConfig.list({ filter: { key: { eq: "jira_last_sync" } }, limit: 1 })).data?.[0];
+  const row = await findGlobalConfig("jira_last_sync");
   return { lastSync: row?.value ?? null };
 }
 

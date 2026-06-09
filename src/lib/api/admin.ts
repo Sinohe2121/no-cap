@@ -5,7 +5,7 @@
  * permission matrix, and GlobalConfig. Password handling is dropped — auth is
  * Okta; a User row is purely an allowlist + role assignment keyed by email.
  */
-import { client, listAll } from "./_shared";
+import { client, listAll, findGlobalConfig } from "./_shared";
 
 export const DEFAULT_ROLES = [
   {
@@ -33,13 +33,13 @@ export const DEFAULT_ROLES = [
 ];
 
 async function upsertConfig(key: string, value: string, label: string): Promise<void> {
-  const existing = (await client.models.GlobalConfig.list({ filter: { key: { eq: key } }, limit: 1 })).data?.[0];
+  const existing = await findGlobalConfig(key);
   if (existing) await client.models.GlobalConfig.update({ id: existing.id, value });
   else await client.models.GlobalConfig.create({ key, value, label });
 }
 
 async function loadRoles(): Promise<any[]> {
-  const cfg = (await client.models.GlobalConfig.list({ filter: { key: { eq: "ACCESS_ROLES" } }, limit: 1 })).data?.[0];
+  const cfg = await findGlobalConfig("ACCESS_ROLES");
   if (cfg?.value) {
     try {
       return JSON.parse(cfg.value);

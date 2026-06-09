@@ -5,7 +5,7 @@
  * delegates to the github-sync Lambda (calls the GitHub API server-side).
  * Ported from src/app/api/integrations/github/*.
  */
-import { client, listAll } from "./_shared";
+import { client, listAll, findGlobalConfig } from "./_shared";
 
 export async function githubEvents(query: URLSearchParams): Promise<any> {
   const classification = query.get("classification");
@@ -52,9 +52,9 @@ export async function patchGithubRepo(body: any): Promise<any> {
 
 export async function githubSyncStatus(): Promise<any> {
   const [cfg, repos, events] = await Promise.all([
-    client.models.GlobalConfig.list({ filter: { key: { eq: "GITHUB_LAST_SYNC" } }, limit: 1 }),
+    findGlobalConfig("GITHUB_LAST_SYNC"),
     listAll(client.models.GitHubRepo),
     listAll(client.models.GitHubEvent),
   ]);
-  return { lastSync: cfg.data?.[0]?.value || null, repoCount: repos.filter((r) => r.isActive).length, eventCount: events.length };
+  return { lastSync: cfg?.value || null, repoCount: repos.filter((r) => r.isActive).length, eventCount: events.length };
 }
