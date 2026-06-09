@@ -1,0 +1,83 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
+/**
+ * /api/accounting/* view endpoints — ported from src/app/api/accounting/*.
+ * (The 723-line period-close POST that generates journal entries is a separate
+ * follow-up; this covers the read paths the Accounting pages use.)
+ */
+import { client, listAll, calculateAmortization } from "./_shared";
+import { ENTRY_TYPES } from "@/lib/constants";
+
+export async function listPeriods(): Promise<any> {
+  const [periods, journals] = await Promise.all([
+    listAll(client.models.AccountingPeriod),
+    listAll(client.models.JournalEntry),
+  ]);
+  const withEntries = new Set(journals.map((j) => j.periodId));
+  return periods
+    .filter((p) => withEntries.has(p.id))
+    .sort((a, b) => a.year - b.year || a.month - b.month)
+    .map((p) => ({ id: p.id, month: p.month, year: p.year, status: p.status, hasEntries: true }));
+}
+
+export async function getJournalEntry(id: string): Promise<any> {
+  const entry = (await client.models.JournalEntry.get({ id })).data;
+  if (!entry) throw Object.assign(new Error("Entry not found"), { status: 404 });
+  const [project, period, audits, tickets] = await Promise.all([
+    entry.projectId ? client.models.Project.get({ id: entry.projectId }).then((r: any) => r.data) : Promise.resolve(null),
+    client.models.AccountingPeriod.get({ id: entry.periodId }).then((r: any) => r.data),
+    listAll(client.models.AuditTrail, { filter: { journalEntryId: { eq: id } } }),
+    listAll(client.models.JiraTicket),
+  ]);
+  const ticketById = new Map(tickets.map((t) => [t.id, t]));
+  const sortedAudits = [...audits]
+    .sort((a, b) => (b.allocatedAmount ?? 0) - (a.allocatedAmount ?? 0))
+    .map((at) => ({ ...at, jiraTicket: ticketById.get(at.jiraTicketId) ?? null }));
+
+  const enriched: Record<string, unknown> = {
+    id: entry.id, entryType: entry.entryType, debitAccount: entry.debitAccount, creditAccount: entry.creditAccount,
+    amount: entry.amount, description: entry.description,
+    project: project ? { id: project.id, name: project.name, status: project.status } : null,
+    period: period ? { month: period.month, year: period.year } : null,
+    auditTrails: sortedAudits,
+  };
+
+  if (entry.entryType === ENTRY_TYPES.AMORTIZATION && project?.launchDate && period) {
+    const amort = calculateAmortization(
+      project.accumulatedCost ?? 0, project.startingBalance ?? 0, project.startingAmortization ?? 0,
+      project.amortizationMonths ?? 36, new Date(project.launchDate), new Date(period.year, period.month - 1, 15),
+    );
+    enriched.amortizationDetails = {
+      totalCostBasis: (project.accumulatedCost ?? 0) + (project.startingBalance ?? 0),
+      accumulatedCost: project.accumulatedCost, startingBalance: project.startingBalance,
+      startingAmortization: project.startingAmortization, usefulLifeMonths: project.amortizationMonths,
+      monthlyRate: amort.monthlyAmortization, monthsElapsed: amort.monthsElapsed,
+      totalAmortization: amort.totalAmortization, netBookValue: amort.netBookValue, launchDate: project.launchDate,
+    };
+  }
+
+  if (["CAPITALIZATION", "EXPENSE", "EXPENSE_BUG", "EXPENSE_TASK"].includes(entry.entryType)) {
+    const devSummary: Record<string, any> = {};
+    for (const trail of sortedAudits) {
+      devSummary[trail.developerName] ??= { name: trail.developerName, ticketCount: 0, totalPoints: 0, totalAmount: 0 };
+      devSummary[trail.developerName].ticketCount += 1;
+      devSummary[trail.developerName].totalPoints += trail.jiraTicket?.storyPoints ?? 0;
+      devSummary[trail.developerName].totalAmount += trail.allocatedAmount ?? 0;
+    }
+    enriched.developerSummary = Object.values(devSummary);
+  }
+  return enriched;
+}
+
+export async function getPeriodEntries(periodId: string): Promise<any> {
+  const [entries, projects] = await Promise.all([
+    listAll(client.models.JournalEntry, { filter: { periodId: { eq: periodId } } }),
+    listAll(client.models.Project),
+  ]);
+  const projById = new Map(projects.map((p) => [p.id, p]));
+  return [...entries]
+    .sort((a, b) => String(a.entryType).localeCompare(String(b.entryType)) || new Date(a.createdAt ?? 0).getTime() - new Date(b.createdAt ?? 0).getTime())
+    .map((e) => {
+      const p = e.projectId ? projById.get(e.projectId) : null;
+      return { id: e.id, entryType: e.entryType, debitAccount: e.debitAccount, creditAccount: e.creditAccount, amount: e.amount, description: e.description, project: p ? { id: p.id, name: p.name } : null };
+    });
+}

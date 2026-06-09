@@ -20,6 +20,11 @@ import { dashboardHandler } from "./api/dashboard";
 import { listDevelopers, getDeveloper } from "./api/developers";
 import { listProjects, costByType } from "./api/projects";
 import { getAdmin, putAdmin, postAdmin } from "./api/admin";
+import { listTickets, getTicket } from "./api/tickets";
+import { teamView } from "./api/teams";
+import { getProject, getProjectTickets, getProjectAmortization, putProjectAmortization, getProjectAuditTrail } from "./api/projectsDetail";
+import { listPeriods, getJournalEntry, getPeriodEntries } from "./api/accounting";
+import { payrollPeriods, payrollPeriod, payrollRegister } from "./api/payroll";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -452,6 +457,29 @@ const routes: Route[] = [
       return (await client.models.Project.update(data)).data;
     },
   },
+  // Project detail sub-routes (after cost-by-type so the static path isn't shadowed by :id).
+  { method: "GET", re: /^\/api\/projects\/(?<id>[^/]+)\/tickets$/, handler: async ({ params }) => getProjectTickets(params.id) },
+  { method: "GET", re: /^\/api\/projects\/(?<id>[^/]+)\/amortization$/, handler: async ({ params }) => getProjectAmortization(params.id) },
+  { method: "PUT", re: /^\/api\/projects\/(?<id>[^/]+)\/amortization$/, handler: async ({ params, body }) => putProjectAmortization(params.id, body) },
+  { method: "GET", re: /^\/api\/projects\/(?<id>[^/]+)\/audit-trail$/, handler: async ({ params }) => getProjectAuditTrail(params.id) },
+  { method: "GET", re: /^\/api\/projects\/(?<id>[^/]+)$/, handler: async ({ params }) => getProject(params.id) },
+
+  // ── Tickets (list w/ amort + audit cost, detail w/ schedule) ──
+  { method: "GET", re: /^\/api\/tickets$/, handler: async ({ query }) => listTickets(query) },
+  { method: "GET", re: /^\/api\/tickets\/(?<id>[^/]+)$/, handler: async ({ params }) => getTicket(params.id) },
+
+  // ── Team view ──
+  { method: "GET", re: /^\/api\/teams$/, handler: async ({ query }) => teamView(query) },
+
+  // ── Accounting view endpoints (periods before :id so it isn't shadowed) ──
+  { method: "GET", re: /^\/api\/accounting\/periods$/, handler: async () => listPeriods() },
+  { method: "GET", re: /^\/api\/accounting\/(?<id>[^/]+)\/entries$/, handler: async ({ params }) => getPeriodEntries(params.id) },
+  { method: "GET", re: /^\/api\/accounting\/(?<id>[^/]+)$/, handler: async ({ params }) => getJournalEntry(params.id) },
+
+  // ── Payroll register ──
+  { method: "GET", re: /^\/api\/payroll-register\/periods$/, handler: async () => payrollPeriods() },
+  { method: "GET", re: /^\/api\/payroll-register\/period$/, handler: async ({ query }) => payrollPeriod(query.get("id") ?? "") },
+  { method: "GET", re: /^\/api\/payroll-register$/, handler: async () => payrollRegister() },
 
   // ── Accounting period costs → period-costs Lambda (custom query) ──
   {
