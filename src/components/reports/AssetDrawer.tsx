@@ -374,7 +374,7 @@ export default function AssetDrawer({ asset, onClose }: Props) {
                 </div>
             </aside>
 
-            <style jsx global>{`
+            <style>{`
                 @keyframes asset-drawer-slide {
                     from { transform: translateX(20px); opacity: 0; }
                     to { transform: translateX(0); opacity: 1; }

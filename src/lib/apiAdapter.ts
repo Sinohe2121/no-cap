@@ -1,0 +1,427 @@
+/**
+ * Client-side /api adapter.
+ *
+ * The pre-workbench app's pages call `fetch('/api/...')` against Next.js route
+ * handlers. On workbench there is no Next server — data lives in Amplify Data
+ * (DynamoDB) + Lambda custom queries. Rather than rewrite the data-fetching
+ * internals of all 38 pages (and risk their markup/behaviour), this module
+ * installs a `window.fetch` interceptor that maps each `/api/*` request to the
+ * equivalent Amplify operation and returns a Response with the SAME JSON shape
+ * the old route produced. Pages keep their `fetch(...).then(r => r.json())`
+ * code unchanged — preserving look & feel exactly.
+ *
+ * Each route handler reproduces the original route's shaping/computation
+ * (e.g. SOC2 controls' readiness scoring). Compute-heavy routes delegate to the
+ * backend Lambdas via client.queries/.mutations. Unmapped routes return 501 so
+ * "not yet ported" is visible rather than a silent 404.
+ */
+import { client } from "@/client";
+
+/* eslint-disable @typescript-eslint/no-explicit-any */
+
+interface HandlerCtx {
+  params: Record<string, string>;
+  query: URLSearchParams;
+  body: any;
+  method: string;
+}
+type Handler = (ctx: HandlerCtx) => Promise<any>;
+interface Route {
+  method: string;
+  re: RegExp;
+  handler: Handler;
+}
+
+/** Paginate an Amplify model .list() to completion. */
+async function listAll(model: any, options: Record<string, any> = {}): Promise<any[]> {
+  const out: any[] = [];
+  let nextToken: string | null | undefined = undefined;
+  do {
+    const res: any = await model.list({ ...options, nextToken, limit: 1000 });
+    if (res?.data) out.push(...res.data);
+    nextToken = res?.nextToken;
+  } while (nextToken);
+  return out;
+}
+
+const byCreatedDesc = (a: any, b: any) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? ""));
+
+// Default classification rules (mirrors src/lib/classification.ts in the source app).
+const DEFAULT_RULES = [
+  { priority: 1, issueType: "BUG", projectStatus: "ANY", projectCapitalizable: null, action: "EXPENSE" },
+  { priority: 2, issueType: "STORY", projectStatus: "ANY", projectCapitalizable: true, action: "CAPITALIZE" },
+  { priority: 3, issueType: "ANY", projectStatus: "ANY", projectCapitalizable: null, action: "EXPENSE" },
+];
+
+/** Upsert a GlobalConfig row by its unique `key` (no native upsert → find-then-write). */
+async function upsertConfig(key: string, value: string, label: string): Promise<void> {
+  const existing = (await client.models.GlobalConfig.list({ filter: { key: { eq: key } }, limit: 1 })).data?.[0];
+  if (existing) await client.models.GlobalConfig.update({ id: existing.id, value });
+  else await client.models.GlobalConfig.create({ key, value, label });
+}
+
+// ─── Route table ────────────────────────────────────────────────────
+// Ordered most-specific first within a method; matching is first-hit.
+const routes: Route[] = [
+  // ── SOC2 controls (GET computes readiness score; matches old route) ──
+  {
+    method: "GET",
+    re: /^\/api\/soc2\/controls$/,
+    handler: async () => {
+      const [controls, evidence] = await Promise.all([
+        listAll(client.models.Soc2Control),
+        listAll(client.models.Soc2Evidence),
+      ]);
+      const evByControl = new Map<string, any[]>();
+      for (const e of evidence) {
+        const arr = evByControl.get(e.controlId) ?? [];
+        arr.push(e);
+        evByControl.set(e.controlId, arr);
+      }
+      const sorted = [...controls].sort(
+        (a, b) =>
+          String(a.criterion).localeCompare(String(b.criterion)) ||
+          String(a.controlId).localeCompare(String(b.controlId)),
+      );
+      const scored = sorted.map((c) => {
+        const evs = (evByControl.get(c.id) ?? []).sort(byCreatedDesc);
+        const verified = evs.filter((e) => e.isVerified).length;
+        const total = evs.length;
+        let score = 0;
+        if (c.status === "COMPLIANT") score = 100;
+        else if (c.status === "IN_PROGRESS") score = 50;
+        else if (c.status === "AT_RISK") score = 25;
+        else if (verified > 0) score = Math.min(75, (verified / Math.max(total, 1)) * 100);
+        return { ...c, evidence: evs, evidenceCount: total, verifiedCount: verified, score };
+      });
+      const overallScore =
+        scored.length > 0 ? Math.round(scored.reduce((s, c) => s + c.score, 0) / scored.length) : 0;
+      const byCriterion = ["CC6", "CC7", "CC2", "A1", "CC3"].map((criterion) => {
+        const ctrls = scored.filter((c) => c.criterion === criterion);
+        const avg = ctrls.length > 0 ? Math.round(ctrls.reduce((s, c) => s + c.score, 0) / ctrls.length) : 0;
+        const compliant = ctrls.filter((c) => c.status === "COMPLIANT").length;
+        return { criterion, score: avg, total: ctrls.length, compliant };
+      });
+      return { controls: scored, overallScore, byCriterion };
+    },
+  },
+  {
+    method: "POST",
+    re: /^\/api\/soc2\/controls$/,
+    handler: async ({ body }) => (await client.models.Soc2Control.create(body)).data,
+  },
+  {
+    method: "PATCH",
+    re: /^\/api\/soc2\/controls$/,
+    handler: async ({ body }) => (await client.models.Soc2Control.update(body)).data,
+  },
+
+  // ── SOC2 evidence (GET by ?controlId) ──
+  {
+    method: "GET",
+    re: /^\/api\/soc2\/evidence$/,
+    handler: async ({ query }) => {
+      const controlId = query.get("controlId");
+      if (!controlId) throw new Error("controlId required");
+      const evidence = (
+        await listAll(client.models.Soc2Evidence, { filter: { controlId: { eq: controlId } } })
+      ).sort(byCreatedDesc);
+      return { evidence };
+    },
+  },
+  {
+    method: "POST",
+    re: /^\/api\/soc2\/evidence$/,
+    handler: async ({ body }) => (await client.models.Soc2Evidence.create(body)).data,
+  },
+  {
+    method: "PATCH",
+    re: /^\/api\/soc2\/evidence$/,
+    handler: async ({ body }) => (await client.models.Soc2Evidence.update(body)).data,
+  },
+  {
+    method: "DELETE",
+    re: /^\/api\/soc2\/evidence$/,
+    handler: async ({ body }) => {
+      await client.models.Soc2Evidence.delete({ id: body.id });
+      return { success: true };
+    },
+  },
+
+  // ── SOC2 risks (direct CRUD, ordered by createdAt desc) ──
+  {
+    method: "GET",
+    re: /^\/api\/soc2\/risks$/,
+    handler: async () => ({ risks: (await listAll(client.models.Soc2RiskItem)).sort(byCreatedDesc) }),
+  },
+  {
+    method: "POST",
+    re: /^\/api\/soc2\/risks$/,
+    handler: async ({ body }) => (await client.models.Soc2RiskItem.create(body)).data,
+  },
+  {
+    method: "PATCH",
+    re: /^\/api\/soc2\/risks$/,
+    handler: async ({ body }) => (await client.models.Soc2RiskItem.update(body)).data,
+  },
+  {
+    method: "DELETE",
+    re: /^\/api\/soc2\/risks$/,
+    handler: async ({ body }) => {
+      await client.models.Soc2RiskItem.delete({ id: body.id });
+      return { success: true };
+    },
+  },
+
+  // ── SOC2 incidents (ordered by occurredAt desc) ──
+  {
+    method: "GET",
+    re: /^\/api\/soc2\/incidents$/,
+    handler: async () => ({
+      incidents: (await listAll(client.models.Soc2IncidentLog)).sort((a, b) =>
+        String(b.occurredAt ?? "").localeCompare(String(a.occurredAt ?? "")),
+      ),
+    }),
+  },
+  {
+    method: "POST",
+    re: /^\/api\/soc2\/incidents$/,
+    handler: async ({ body }) => (await client.models.Soc2IncidentLog.create(body)).data,
+  },
+  {
+    method: "PATCH",
+    re: /^\/api\/soc2\/incidents$/,
+    handler: async ({ body }) => (await client.models.Soc2IncidentLog.update(body)).data,
+  },
+  {
+    method: "DELETE",
+    re: /^\/api\/soc2\/incidents$/,
+    handler: async ({ body }) => {
+      await client.models.Soc2IncidentLog.delete({ id: body.id });
+      return { success: true };
+    },
+  },
+
+  // ── Policy memos (list/detail/CRUD) ──
+  {
+    method: "GET",
+    re: /^\/api\/memos$/,
+    handler: async () => {
+      const memos = (await listAll(client.models.PolicyMemo)).sort(
+        (a, b) =>
+          (b.year ?? 0) - (a.year ?? 0) ||
+          String(a.category).localeCompare(String(b.category)) ||
+          String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")),
+      );
+      return { memos };
+    },
+  },
+  {
+    method: "POST",
+    re: /^\/api\/memos$/,
+    handler: async ({ body }) => ({ memo: (await client.models.PolicyMemo.create(body)).data }),
+  },
+  {
+    method: "GET",
+    re: /^\/api\/memos\/(?<id>[^/]+)$/,
+    handler: async ({ params }) => ({ memo: (await client.models.PolicyMemo.get({ id: params.id })).data }),
+  },
+  {
+    method: "PATCH",
+    re: /^\/api\/memos\/(?<id>[^/]+)$/,
+    handler: async ({ params, body }) => ({
+      memo: (await client.models.PolicyMemo.update({ id: params.id, ...body })).data,
+    }),
+  },
+  {
+    method: "DELETE",
+    re: /^\/api\/memos\/(?<id>[^/]+)$/,
+    handler: async ({ params }) => {
+      await client.models.PolicyMemo.delete({ id: params.id });
+      return { ok: true };
+    },
+  },
+  // AI memo generation → memo-generate Lambda (custom mutation).
+  {
+    method: "POST",
+    re: /^\/api\/memos\/generate$/,
+    handler: async ({ body }) => {
+      const res: any = await client.mutations.generatePolicyMemo({
+        memoType: body.memoType,
+        year: body.year,
+        month: body.month ?? null,
+        title: body.title,
+        category: body.category,
+      });
+      if (res?.errors?.length) throw new Error(res.errors[0]?.message ?? "memo generation failed");
+      return { memo: res.data };
+    },
+  },
+
+  // ── Classification rules (GlobalConfig key 'classification_rules') ──
+  {
+    method: "GET",
+    re: /^\/api\/rules$/,
+    handler: async () => {
+      const cfg = (await listAll(client.models.GlobalConfig, { filter: { key: { eq: "classification_rules" } } }))[0];
+      if (cfg?.value) {
+        try {
+          return JSON.parse(cfg.value);
+        } catch {
+          /* fall through */
+        }
+      }
+      return DEFAULT_RULES;
+    },
+  },
+  {
+    method: "PUT",
+    re: /^\/api\/rules$/,
+    handler: async ({ body }) => {
+      const rules = body?.rules ?? body;
+      await upsertConfig("classification_rules", JSON.stringify(rules), "Classification Rules");
+      return rules;
+    },
+  },
+  {
+    method: "DELETE",
+    re: /^\/api\/rules$/,
+    handler: async () => {
+      await upsertConfig("classification_rules", JSON.stringify(DEFAULT_RULES), "Classification Rules");
+      return DEFAULT_RULES;
+    },
+  },
+
+  // ── R&D contract research entries ──
+  {
+    method: "GET",
+    re: /^\/api\/rd-credit\/contractors$/,
+    handler: async ({ query }) => {
+      const year = query.get("year");
+      const all = await listAll(client.models.ContractResearch);
+      const entries = all
+        .filter((e) => (year ? e.year === Number(year) : true))
+        .sort((a, b) => (b.year ?? 0) - (a.year ?? 0) || String(a.period).localeCompare(String(b.period)));
+      return { entries };
+    },
+  },
+  {
+    method: "POST",
+    re: /^\/api\/rd-credit\/contractors$/,
+    handler: async ({ body }) => ({ entry: (await client.models.ContractResearch.create(body)).data }),
+  },
+  {
+    method: "PATCH",
+    re: /^\/api\/rd-credit\/contractors\/(?<id>[^/]+)$/,
+    handler: async ({ params, body }) => ({
+      entry: (await client.models.ContractResearch.update({ id: params.id, ...body })).data,
+    }),
+  },
+  {
+    method: "DELETE",
+    re: /^\/api\/rd-credit\/contractors\/(?<id>[^/]+)$/,
+    handler: async ({ params }) => {
+      await client.models.ContractResearch.delete({ id: params.id });
+      return { ok: true };
+    },
+  },
+
+  // ── Fiscal-year config + period bounds ──
+  {
+    method: "GET",
+    re: /^\/api\/config\/fiscal-year$/,
+    handler: async () => {
+      const [cfg, periods] = await Promise.all([
+        listAll(client.models.GlobalConfig, { filter: { key: { eq: "FISCAL_YEAR_START_MONTH" } } }),
+        listAll(client.models.AccountingPeriod),
+      ]);
+      const fiscalYearStartMonth = cfg[0]?.value ? parseInt(cfg[0].value, 10) || 1 : 1;
+      let periodBounds: { oldestMonth: number; oldestYear: number; newestMonth: number; newestYear: number } | null =
+        null;
+      if (periods.length) {
+        const sorted = [...periods].sort((a, b) => a.year - b.year || a.month - b.month);
+        const oldest = sorted[0];
+        const newest = sorted[sorted.length - 1];
+        periodBounds = {
+          oldestMonth: oldest.month,
+          oldestYear: oldest.year,
+          newestMonth: newest.month,
+          newestYear: newest.year,
+        };
+      }
+      return { fiscalYearStartMonth, periodBounds };
+    },
+  },
+
+  // ── Accounting period costs → period-costs Lambda (custom query) ──
+  {
+    method: "GET",
+    re: /^\/api\/accounting$/,
+    handler: async ({ query }) => {
+      const now = new Date();
+      const month = Number(query.get("month")) || now.getMonth() + 1;
+      const year = Number(query.get("year")) || now.getFullYear();
+      const res: any = await client.queries.calculatePeriodCosts({ month, year });
+      if (res?.errors?.length) throw new Error(res.errors[0]?.message ?? "period cost calc failed");
+      return res.data;
+    },
+  },
+];
+
+function jsonResponse(payload: unknown, status = 200): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+let installed = false;
+
+export function installApiAdapter() {
+  if (installed) return;
+  installed = true;
+  const orig = window.fetch.bind(window);
+
+  window.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    let u: URL;
+    try {
+      u = new URL(url, window.location.origin);
+    } catch {
+      return orig(input, init);
+    }
+    if (!u.pathname.startsWith("/api/")) return orig(input, init);
+
+    const method = (init?.method ?? "GET").toUpperCase();
+    let body: any = undefined;
+    if (init?.body && typeof init.body === "string") {
+      try {
+        body = JSON.parse(init.body);
+      } catch {
+        body = undefined;
+      }
+    }
+
+    for (const route of routes) {
+      if (route.method !== method) continue;
+      const m = route.re.exec(u.pathname);
+      if (!m) continue;
+      try {
+        const payload = await route.handler({
+          params: (m.groups as Record<string, string>) ?? {},
+          query: u.searchParams,
+          body,
+          method,
+        });
+        return jsonResponse(payload, method === "POST" ? 201 : 200);
+      } catch (e) {
+        return jsonResponse({ error: (e as Error).message || "Adapter error" }, 500);
+      }
+    }
+
+    // Not yet ported — surface clearly instead of a confusing network 404.
+    console.warn(`[api-adapter] unmapped ${method} ${u.pathname}`);
+    return jsonResponse({ error: `Not implemented in adapter: ${method} ${u.pathname}` }, 501);
+  };
+}

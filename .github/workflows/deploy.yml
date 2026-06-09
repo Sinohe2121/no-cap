@@ -1,0 +1,307 @@
+name: Deploy
+
+on:
+  push:
+    branches: [main, staging]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: "20"
+  WORKBENCH_POOL: ${{ vars.WORKBENCH_POOL || 'envoy' }}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    if: github.repository != 'envoy/amplify-workbench-template'
+    environment:
+      name: ${{ github.ref_name == 'main' && 'production' || 'staging' }}
+      url: https://${{ github.ref_name }}.${{ steps.app.outputs.app_id }}.amplifyapp.com
+    env:
+      BUILD_OUTPUT_DIR: ${{ vars.BUILD_OUTPUT_DIR || 'dist' }}
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: arn:aws:iam::533350584573:role/amplify-workbench-gha
+          aws-region: us-east-2
+
+      - name: Detect project shape
+        id: detect
+        run: |
+          echo "has_backend=$([[ -f amplify/backend.ts ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "has_frontend=$([[ -d src ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "has_auth=$([[ -f amplify/auth/resource.ts ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      # ===================== Bootstrap (idempotent) =====================
+      - name: Create Amplify app if not exists
+        id: app
+        run: |
+          EXISTING_ID=$(aws amplify list-apps \
+            --region us-east-2 \
+            --query "apps[?name=='${{ github.event.repository.name }}'].appId" \
+            --output text)
+
+          if [ -z "$EXISTING_ID" ]; then
+            if [ "${{ github.ref_name }}" != "main" ]; then
+              echo "::error::App not bootstrapped yet. Push to main first, then create the staging branch."
+              exit 1
+            fi
+            APP_ID=$(aws amplify create-app \
+              --name "${{ github.event.repository.name }}" \
+              --region us-east-2 \
+              --platform WEB_COMPUTE \
+              --query 'app.appId' \
+              --output text)
+          else
+            APP_ID="$EXISTING_ID"
+          fi
+          echo "app_id=$APP_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Create branch if not exists
+        run: |
+          EXISTING=$(aws amplify get-branch \
+            --app-id "${{ steps.app.outputs.app_id }}" \
+            --branch-name "${{ github.ref_name }}" \
+            --region us-east-2 \
+            --query 'branch.branchName' \
+            --output text 2>/dev/null || echo "")
+
+          STAGE="DEVELOPMENT"
+          if [ "${{ github.ref_name }}" = "main" ]; then
+            STAGE="PRODUCTION"
+          fi
+
+          if [ -z "$EXISTING" ]; then
+            aws amplify create-branch \
+              --app-id "${{ steps.app.outputs.app_id }}" \
+              --branch-name "${{ github.ref_name }}" \
+              --stage "$STAGE" \
+              --region us-east-2
+          else
+            aws amplify update-branch \
+              --app-id "${{ steps.app.outputs.app_id }}" \
+              --branch-name "${{ github.ref_name }}" \
+              --stage "$STAGE" \
+              --region us-east-2
+          fi
+
+      - name: Set SPA rewrite rule
+        run: |
+          aws amplify update-app \
+            --app-id "${{ steps.app.outputs.app_id }}" \
+            --custom-rules '[{"source":"</^[^.]+$|\\.(?!(css|gif|ico|jpg|js|png|txt|svg|woff|woff2|ttf|map|json|webp)$)([^.]+$)/>","target":"/index.html","status":"200"}]' \
+            --region us-east-2
+
+      - name: Associate custom domain
+        id: domain
+        env:
+          APP_ID: ${{ steps.app.outputs.app_id }}
+          REGION: us-east-2
+          BRANCH_NAME: ${{ github.ref_name }}
+        run: bash .github/scripts/associate-custom-domain.sh
+
+      - name: Register Cognito callback URLs
+        if: steps.detect.outputs.has_auth == 'true'
+        env:
+          APP_URL: ${{ steps.domain.outputs.custom_url }}
+          DEFAULT_URL: ${{ steps.domain.outputs.default_url }}
+          POOL_ID_SSM: /amplify/shared/workbench/cognito-${{ env.WORKBENCH_POOL }}-pool-id
+          CLIENT_ID_SSM: /amplify/shared/workbench/cognito-${{ env.WORKBENCH_POOL }}-client-id
+          REGION: us-east-2
+        run: bash .github/scripts/register-cognito-callback.sh
+
+      # ===================== Deploy =====================
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Check if backend changed
+        id: backend-check
+        if: steps.detect.outputs.has_backend == 'true'
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+          APP_ID: ${{ steps.app.outputs.app_id }}
+          BRANCH_NAME: ${{ github.ref_name }}
+        run: |
+          BASE=""
+          if [ -n "$PUSH_BEFORE" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            git fetch --no-tags --depth=1 origin "$PUSH_BEFORE" 2>/dev/null || true
+            git cat-file -e "$PUSH_BEFORE" 2>/dev/null && BASE="$PUSH_BEFORE"
+          fi
+          if [ -z "$BASE" ]; then
+            BASE=$(git rev-parse HEAD~1 2>/dev/null || echo "")
+          fi
+          if [ -z "$BASE" ] || git diff --name-only "$BASE" HEAD | grep -q '^amplify/'; then
+            CHANGED=true
+          else
+            CHANGED=false
+          fi
+          # First deploy of a branch has no backend stack yet -- force a deploy
+          # regardless of the file diff, so `ampx generate outputs` below has a
+          # backend to read. Stays correct on a retry after a partial first deploy.
+          if [ "$CHANGED" != "true" ]; then
+            STACK_ARN=$(aws amplify get-branch \
+              --app-id "$APP_ID" \
+              --branch-name "$BRANCH_NAME" \
+              --region us-east-2 \
+              --query 'branch.backend.stackArn' \
+              --output text 2>/dev/null || echo "")
+            if [ -z "$STACK_ARN" ] || [ "$STACK_ARN" = "None" ]; then
+              echo "Branch '$BRANCH_NAME' has no backend stack yet -- forcing a backend deploy."
+              CHANGED=true
+            fi
+          fi
+          echo "changed=$CHANGED" >> "$GITHUB_OUTPUT"
+
+      - name: Cache root node_modules
+        if: steps.detect.outputs.has_frontend == 'true'
+        id: cache-root
+        uses: actions/cache@v5
+        with:
+          path: node_modules
+          key: ${{ runner.os }}-node${{ env.NODE_VERSION }}-root-${{ hashFiles('package-lock.json') }}
+
+      - name: Install root dependencies
+        if: steps.detect.outputs.has_frontend == 'true' && steps.cache-root.outputs.cache-hit != 'true'
+        run: |
+          if [ ! -f package-lock.json ]; then
+            echo "::error::package-lock.json missing. Run 'npm install --package-lock-only' locally and commit it."
+            exit 1
+          fi
+          npm ci --prefer-offline --no-audit
+
+      - name: Cache amplify/node_modules
+        if: steps.detect.outputs.has_backend == 'true'
+        id: cache-amplify
+        uses: actions/cache@v5
+        with:
+          path: amplify/node_modules
+          key: ${{ runner.os }}-node${{ env.NODE_VERSION }}-amplify-${{ hashFiles('amplify/package-lock.json') }}
+
+      - name: Sync secrets to SSM
+        if: steps.detect.outputs.has_backend == 'true'
+        env:
+          APP_SECRETS: ${{ secrets.APP_SECRETS }}
+        run: |
+          set -euo pipefail
+          if [ -z "$APP_SECRETS" ]; then
+            echo "No APP_SECRETS set, skipping"
+            exit 0
+          fi
+          while IFS= read -r line; do
+            [[ -z "$line" || "$line" =~ ^# ]] && continue
+            key="${line%%=*}"
+            value="${line#*=}"
+            [[ -z "$key" || -z "$value" ]] && continue
+            # Reject keys that aren't plain env-var names. An unvalidated key like
+            # '../../other-app/STOLEN' would resolve to another app's SSM namespace
+            # and break per-app secret isolation.
+            if [[ ! "$key" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]]; then
+              echo "::warning::Skipping invalid secret key '$key' (must match ^[A-Za-z_][A-Za-z0-9_]*$)"
+              continue
+            fi
+            aws ssm put-parameter \
+              --name "/amplify/shared/${{ steps.app.outputs.app_id }}/$key" \
+              --value "$value" \
+              --type SecureString \
+              --overwrite \
+              --region us-east-2
+          done <<< "$APP_SECRETS"
+
+      - name: Install amplify dependencies
+        if: steps.detect.outputs.has_backend == 'true' && steps.cache-amplify.outputs.cache-hit != 'true'
+        run: |
+          if [ ! -f amplify/package-lock.json ]; then
+            echo "::error::amplify/package-lock.json missing. Run 'npm install --package-lock-only --prefix amplify' locally and commit it."
+            exit 1
+          fi
+          npm ci --prefix amplify --prefer-offline --no-audit
+
+      - name: Read Cognito pool config from SSM
+        if: steps.detect.outputs.has_auth == 'true' && steps.detect.outputs.has_backend == 'true'
+        run: |
+          set -euo pipefail
+          BASE=/amplify/shared/workbench/cognito-${WORKBENCH_POOL}
+          read_param() {
+            aws ssm get-parameter --name "$1" --query 'Parameter.Value' --output text --region us-east-2
+          }
+          {
+            echo "COGNITO_POOL_ID=$(read_param "$BASE-pool-id")"
+            echo "COGNITO_CLIENT_ID=$(read_param "$BASE-client-id")"
+            echo "COGNITO_IDENTITY_POOL_ID=$(read_param "$BASE-identity-pool-id")"
+            echo "COGNITO_AUTH_ROLE_ARN=$(read_param "$BASE-auth-role-arn")"
+            echo "COGNITO_UNAUTH_ROLE_ARN=$(read_param "$BASE-unauth-role-arn")"
+          } >> "$GITHUB_ENV"
+
+      - name: Deploy Amplify Gen 2 backend
+        if: steps.detect.outputs.has_backend == 'true' && steps.backend-check.outputs.changed == 'true'
+        run: |
+          npx --prefix amplify ampx pipeline-deploy \
+            --branch "${{ github.ref_name }}" \
+            --app-id "${{ steps.app.outputs.app_id }}"
+        env:
+          CI: true
+
+      # Always regenerate so amplify_outputs.json reflects the latest Cognito state
+      # (callback URLs registered earlier in the bootstrap steps above). Adds ~5-10s
+      # on backend-changed pushes where pipeline-deploy already wrote it; cheap insurance.
+      - name: Generate amplify_outputs.json
+        if: steps.detect.outputs.has_backend == 'true' && steps.detect.outputs.has_frontend == 'true'
+        run: |
+          npx --prefix amplify ampx generate outputs \
+            --branch "${{ github.ref_name }}" \
+            --app-id "${{ steps.app.outputs.app_id }}"
+
+      - name: Build frontend
+        if: steps.detect.outputs.has_frontend == 'true'
+        run: npm run build --if-present
+
+      - name: Deploy frontend to Amplify
+        if: steps.detect.outputs.has_frontend == 'true'
+        run: |
+          set -euo pipefail
+          if [ ! -d "$BUILD_OUTPUT_DIR" ]; then
+            echo "No build output at $BUILD_OUTPUT_DIR, skipping frontend deploy"
+            exit 0
+          fi
+          DEPLOYMENT=$(aws amplify create-deployment \
+            --app-id "${{ steps.app.outputs.app_id }}" \
+            --branch-name "${{ github.ref_name }}" \
+            --region us-east-2)
+          JOB_ID=$(echo "$DEPLOYMENT" | jq -r '.jobId')
+          ZIP_URL=$(echo "$DEPLOYMENT" | jq -r '.zipUploadUrl')
+          cd "$BUILD_OUTPUT_DIR" && zip -r ../build.zip . && cd ..
+          curl -fSs -T build.zip "$ZIP_URL"
+          aws amplify start-deployment \
+            --app-id "${{ steps.app.outputs.app_id }}" \
+            --branch-name "${{ github.ref_name }}" \
+            --job-id "$JOB_ID" \
+            --region us-east-2
+
+      - name: Print app URLs
+        run: |
+          echo "Default URL: ${{ steps.domain.outputs.default_url }}"
+          CUSTOM_URL="${{ steps.domain.outputs.custom_url }}"
+          if [ -n "$CUSTOM_URL" ]; then
+            echo "Custom URL:  $CUSTOM_URL"
+          fi
+          # Surface URLs in the run summary so app authors (who have no AWS CLI)
+          # can find them.
+          {
+            echo "### App URLs"
+            echo "- Default: ${{ steps.domain.outputs.default_url }}"
+            [ -n "$CUSTOM_URL" ] && echo "- Custom: $CUSTOM_URL"
+          } >> "$GITHUB_STEP_SUMMARY"

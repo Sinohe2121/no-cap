@@ -1,0 +1,8 @@
+# Workbench app configuration.
+
+# subdomain -- the custom URL this app is served at, as
+# <subdomain>.workbench.envoy.build. Leave empty to use the AWS Amplify default
+# URL until you pick a name. Set it once when ready; the next deploy claims it.
+# Renaming or dropping a subdomain afterward is a manual infra request --
+# see docs/architecture.md.
+subdomain: "no-cap"
