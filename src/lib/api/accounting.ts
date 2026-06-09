@@ -7,6 +7,34 @@
 import { client, listAll, calculateAmortization } from "./_shared";
 import { ENTRY_TYPES } from "@/lib/constants";
 
+// GET /api/accounting — accounting-period list with per-period JE summary.
+export async function accountingSummary(): Promise<any> {
+  const [periods, journals] = await Promise.all([
+    listAll(client.models.AccountingPeriod),
+    listAll(client.models.JournalEntry),
+  ]);
+  const totalsByPeriod = new Map<string, any>();
+  for (const je of journals) {
+    const t = totalsByPeriod.get(je.periodId) ?? { totalCapitalized: 0, totalExpensed: 0, totalAmortization: 0, journalEntryCount: 0 };
+    t.journalEntryCount += 1;
+    if (je.entryType === "CAPITALIZATION") t.totalCapitalized += je.amount;
+    else if (["EXPENSE", "EXPENSE_BUG", "EXPENSE_TASK"].includes(je.entryType)) t.totalExpensed += je.amount;
+    else if (je.entryType === "AMORTIZATION") t.totalAmortization += je.amount;
+    totalsByPeriod.set(je.periodId, t);
+  }
+  return [...periods]
+    .sort((a, b) => b.year - a.year || b.month - a.month)
+    .map((p) => {
+      const c = totalsByPeriod.get(p.id) ?? { totalCapitalized: 0, totalExpensed: 0, totalAmortization: 0, journalEntryCount: 0 };
+      return { id: p.id, month: p.month, year: p.year, status: p.status, ...c, journalEntries: [], entriesLoaded: false };
+    });
+}
+
+// PATCH /api/accounting — update an accounting period's status.
+export async function updatePeriodStatus(body: any): Promise<any> {
+  return (await client.models.AccountingPeriod.update({ id: body.periodId, status: body.status })).data;
+}
+
 export async function listPeriods(): Promise<any> {
   const [periods, journals] = await Promise.all([
     listAll(client.models.AccountingPeriod),

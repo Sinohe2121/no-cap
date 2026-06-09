@@ -3,6 +3,7 @@ import { periodCosts } from "../functions/period-costs/resource";
 import { memoGenerate } from "../functions/memo-generate/resource";
 import { githubWebhook } from "../functions/github-webhook/resource";
 import { jiraProxy } from "../functions/jira-proxy/resource";
+import { periodClose } from "../functions/period-close/resource";
 
 /**
  * no-cap data model — ported from the pre-workbench Prisma/Postgres schema
@@ -373,6 +374,16 @@ const schema = a.schema({
     .returns(a.json())
     .handler(a.handler.function(jiraProxy))
     .authorization((allow) => [allow.authenticated()]),
+
+  // ─── Custom mutation: period-close journal-entry generator ────────
+  // Replaces POST /api/accounting. Generates CAPITALIZATION/EXPENSE/AMORT
+  // journal entries + audit trails for a period and updates rollups.
+  closePeriod: a
+    .mutation()
+    .arguments({ month: a.integer().required(), year: a.integer().required() })
+    .returns(a.json())
+    .handler(a.handler.function(periodClose))
+    .authorization((allow) => [allow.authenticated()]),
 })
   // Grant the Lambdas access to all models (schema-level; per-model
   // allow.authenticated() still governs browser/client access).
@@ -381,6 +392,7 @@ const schema = a.schema({
     allow.resource(memoGenerate),
     allow.resource(githubWebhook),
     allow.resource(jiraProxy),
+    allow.resource(periodClose),
   ]);
 
 export type Schema = ClientSchema<typeof schema>;

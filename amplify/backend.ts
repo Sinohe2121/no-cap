@@ -6,17 +6,20 @@ import { periodCosts } from "./functions/period-costs/resource";
 import { memoGenerate } from "./functions/memo-generate/resource";
 import { githubWebhook } from "./functions/github-webhook/resource";
 import { jiraProxy } from "./functions/jira-proxy/resource";
+import { periodClose } from "./functions/period-close/resource";
 
 // no-cap backend: Okta-federated auth + the ported Amplify Data schema (21 models,
 // DynamoDB-backed) + compute (period-costs), AI (memo-generate), the public
-// machine-callable github-webhook, and the Jira REST proxy (jira-proxy) Lambdas.
-const backend = defineBackend({ auth, data, periodCosts, memoGenerate, githubWebhook, jiraProxy });
+// machine-callable github-webhook, the Jira REST proxy (jira-proxy), and the
+// period-close journal-entry generator (period-close) Lambdas.
+const backend = defineBackend({ auth, data, periodCosts, memoGenerate, githubWebhook, jiraProxy, periodClose });
 
 // Blast-radius caps on the Lambdas (DoS/cost guard).
 backend.periodCosts.resources.cfnResources.cfnFunction.reservedConcurrentExecutions = 10;
 backend.memoGenerate.resources.cfnResources.cfnFunction.reservedConcurrentExecutions = 5;
 backend.githubWebhook.resources.cfnResources.cfnFunction.reservedConcurrentExecutions = 5;
 backend.jiraProxy.resources.cfnResources.cfnFunction.reservedConcurrentExecutions = 5;
+backend.periodClose.resources.cfnResources.cfnFunction.reservedConcurrentExecutions = 3;
 
 // Public function URL for the GitHub webhook. No IAM auth in front — the
 // in-handler HMAC-SHA256 check is the security control. Configure this URL in

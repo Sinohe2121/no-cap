@@ -23,7 +23,7 @@ import { getAdmin, putAdmin, postAdmin } from "./api/admin";
 import { listTickets, getTicket } from "./api/tickets";
 import { teamView } from "./api/teams";
 import { getProject, getProjectTickets, getProjectAmortization, putProjectAmortization, getProjectAuditTrail } from "./api/projectsDetail";
-import { listPeriods, getJournalEntry, getPeriodEntries } from "./api/accounting";
+import { listPeriods, getJournalEntry, getPeriodEntries, accountingSummary, updatePeriodStatus } from "./api/accounting";
 import { payrollPeriods, payrollPeriod, payrollRegister } from "./api/payroll";
 import { rollForward, financialReport, quarterlyPl, payrollAudit } from "./api/accountingReports";
 import { costAllocation, ticketMatrix } from "./api/costAllocation";
@@ -557,16 +557,15 @@ const routes: Route[] = [
   { method: "POST", re: /^\/api\/integrations\/payroll-upload$/, handler: async ({ body }) => payrollUpload(body) },
   { method: "POST", re: /^\/api\/integrations\/roster-csv$/, handler: async ({ body }) => rosterCsv(body as FormData) },
 
-  // ── Accounting period costs → period-costs Lambda (custom query) ──
+  // ── Accounting: period summary (GET), status (PATCH), close (POST → Lambda) ──
+  { method: "GET", re: /^\/api\/accounting$/, handler: async () => accountingSummary() },
+  { method: "PATCH", re: /^\/api\/accounting$/, handler: async ({ body }) => updatePeriodStatus(body) },
   {
-    method: "GET",
+    method: "POST",
     re: /^\/api\/accounting$/,
-    handler: async ({ query }) => {
-      const now = new Date();
-      const month = Number(query.get("month")) || now.getMonth() + 1;
-      const year = Number(query.get("year")) || now.getFullYear();
-      const res: any = await client.queries.calculatePeriodCosts({ month, year });
-      if (res?.errors?.length) throw new Error(res.errors[0]?.message ?? "period cost calc failed");
+    handler: async ({ body }) => {
+      const res: any = await client.mutations.closePeriod({ month: body.month, year: body.year });
+      if (res?.errors?.length) throw new Error(res.errors[0]?.message ?? "period close failed");
       return res.data;
     },
   },

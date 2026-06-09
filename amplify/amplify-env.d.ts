@@ -16,3 +16,6 @@ declare module "$amplify/env/github-webhook" {
 declare module "$amplify/env/jira-proxy" {
   export const env: any;
 }
+declare module "$amplify/env/period-close" {
+  export const env: any;
+}

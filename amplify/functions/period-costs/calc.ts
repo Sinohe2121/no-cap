@@ -329,3 +329,40 @@ export async function calculatePeriodCosts(
 
   return results;
 }
+
+/** Ticket-level straight-line amortization (ported from src/lib/calculations.ts). */
+export function calculateTicketAmortization(
+  allocatedAmount: number, amortizationMonths: number, resolutionDate: Date, asOfDate: Date,
+): { monthlyAmortization: number; totalAmortization: number; nbv: number; monthsElapsed: number; currentPeriodCharge: number } {
+  if (allocatedAmount <= 0 || amortizationMonths <= 0) return { monthlyAmortization: 0, totalAmortization: 0, nbv: 0, monthsElapsed: 0, currentPeriodCharge: 0 };
+  const amortStart = new Date(resolutionDate.getFullYear(), resolutionDate.getMonth() + 1, 1);
+  if (asOfDate < amortStart) return { monthlyAmortization: 0, totalAmortization: 0, nbv: allocatedAmount, monthsElapsed: 0, currentPeriodCharge: 0 };
+  const monthlyAmortization = allocatedAmount / amortizationMonths;
+  const uncapped = Math.max(0, (asOfDate.getFullYear() - amortStart.getFullYear()) * 12 + (asOfDate.getMonth() - amortStart.getMonth()) + 1);
+  const capped = Math.min(uncapped, amortizationMonths);
+  const totalAmortization = monthlyAmortization * capped;
+  const nbv = Math.max(0, allocatedAmount - totalAmortization);
+  let currentPeriodCharge = 0;
+  if (uncapped >= 1 && uncapped < amortizationMonths) currentPeriodCharge = monthlyAmortization;
+  else if (uncapped === amortizationMonths) currentPeriodCharge = allocatedAmount - monthlyAmortization * (amortizationMonths - 1);
+  return { monthlyAmortization, totalAmortization, nbv, monthsElapsed: capped, currentPeriodCharge };
+}
+
+/** Project-level straight-line amortization (ported from src/lib/calculations.ts). */
+export function calculateAmortization(
+  accumulatedCost: number, startingBalance: number, startingAmortization: number, amortizationMonths: number, launchDate: Date | null, asOfDate: Date,
+): { monthlyAmortization: number; totalAmortization: number; netBookValue: number; monthsElapsed: number; currentPeriodCharge: number } {
+  if (!launchDate) return { monthlyAmortization: 0, totalAmortization: startingAmortization, netBookValue: accumulatedCost + startingBalance - startingAmortization, monthsElapsed: 0, currentPeriodCharge: 0 };
+  const totalCost = accumulatedCost + startingBalance;
+  const remainingCost = Math.max(0, totalCost - startingAmortization);
+  const monthlyAmortization = amortizationMonths > 0 ? remainingCost / amortizationMonths : 0;
+  const amortStart = new Date(launchDate.getFullYear(), launchDate.getMonth() + 1, 1);
+  const uncapped = Math.max(0, (asOfDate.getFullYear() - amortStart.getFullYear()) * 12 + (asOfDate.getMonth() - amortStart.getMonth()) + 1);
+  const capMonths = Math.min(uncapped, amortizationMonths);
+  const totalAmortization = startingAmortization + monthlyAmortization * capMonths;
+  const netBookValue = Math.max(0, totalCost - totalAmortization);
+  let currentPeriodCharge = 0;
+  if (uncapped >= 1 && uncapped < amortizationMonths) currentPeriodCharge = monthlyAmortization;
+  else if (uncapped === amortizationMonths) currentPeriodCharge = remainingCost - monthlyAmortization * (amortizationMonths - 1);
+  return { monthlyAmortization, totalAmortization, netBookValue, monthsElapsed: capMonths, currentPeriodCharge };
+}
