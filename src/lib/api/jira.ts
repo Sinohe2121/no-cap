@@ -75,9 +75,27 @@ export async function getJiraLastSync(): Promise<any> {
   return { lastSync: row?.value ?? null };
 }
 
-/** Invoke the jira-proxy Lambda for a credential-bearing action. */
+/**
+ * Invoke the jira-proxy Lambda for a credential-bearing action.
+ *
+ * Returns the Lambda's JSON payload. On a framework-level failure (mutation
+ * not authorized, missing on the generated client, GraphQL/network error) it
+ * returns a shape-compatible error object rather than throwing — so the
+ * integrations page renders the real message instead of a blank red box.
+ * `message` is what Test Connection / Load Fields read; `error` is what Sync /
+ * Sync-Users read.
+ */
 export async function jiraProxy(action: "test" | "fields" | "sync" | "sync-users"): Promise<any> {
-  const res: any = await client.mutations.jiraProxy({ action });
-  if (res?.errors?.length) throw new Error(res.errors[0]?.message ?? "Jira request failed");
+  let res: any;
+  try {
+    res = await client.mutations.jiraProxy({ action });
+  } catch (e: any) {
+    const msg = e?.message || "Jira request failed (client error)";
+    return { ok: false, message: msg, error: msg };
+  }
+  if (res?.errors?.length) {
+    const msg = res.errors.map((x: any) => x?.message).filter(Boolean).join("; ") || "Jira request failed";
+    return { ok: false, message: msg, error: msg };
+  }
   return res.data;
 }

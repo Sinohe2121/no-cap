@@ -16,21 +16,32 @@ import { testConnection, fetchFields, syncTickets, syncUsers } from "./jira";
 export const handler: Schema["jiraProxy"]["functionHandler"] = async (event) => {
   const action = event.arguments.action;
   let result: unknown;
-  switch (action) {
-    case "test":
-      result = await testConnection(client);
-      break;
-    case "fields":
-      result = await fetchFields(client);
-      break;
-    case "sync":
-      result = await syncTickets(client);
-      break;
-    case "sync-users":
-      result = await syncUsers(client);
-      break;
-    default:
-      throw new Error(`Unknown jira action: ${action}`);
+  try {
+    switch (action) {
+      case "test":
+        result = await testConnection(client);
+        break;
+      case "fields":
+        result = await fetchFields(client);
+        break;
+      case "sync":
+        result = await syncTickets(client);
+        break;
+      case "sync-users":
+        result = await syncUsers(client);
+        break;
+      default:
+        throw new Error(`Unknown jira action: ${action}`);
+    }
+  } catch (err) {
+    // Never let an unexpected error (e.g. a Data-client/loadConfig failure)
+    // bubble up as an opaque AppSync resolver error — the frontend would then
+    // render a blank red box. Return a readable, shape-compatible payload:
+    //   `message` → Test Connection / Load Fields surfaces it
+    //   `error`   → Sync / Sync-Users surfaces it
+    const msg = err instanceof Error ? err.message : String(err);
+    console.error(`jira-proxy "${action}" failed:`, err);
+    result = { ok: false, error: msg, message: `Jira ${action} failed: ${msg}` };
   }
   // Returned as JSON (the custom mutation declares `.returns(a.json())`).
   return result as unknown as ReturnType<typeof JSON.parse>;

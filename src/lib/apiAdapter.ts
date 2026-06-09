@@ -330,7 +330,19 @@ const routes: Route[] = [
     },
   },
   { method: "GET", re: /^\/api\/integrations\/jira-sync$/, handler: async () => getJiraLastSync() },
-  { method: "POST", re: /^\/api\/integrations\/jira-sync$/, handler: async () => jiraProxy("sync") },
+  {
+    method: "POST",
+    re: /^\/api\/integrations\/jira-sync$/,
+    handler: async () => {
+      const r = await jiraProxy("sync");
+      // A framework-level failure comes back as { ok:false, error } — re-throw so
+      // the page shows it as a sync error (red) rather than a green "success".
+      // The Lambda's own "not configured" result carries { configRequired } and
+      // is passed through untouched (the page handles it).
+      if (r && r.ok === false) throw new Error(r.error || r.message || "Jira sync failed");
+      return r;
+    },
+  },
   { method: "POST", re: /^\/api\/integrations\/jira\/sync-users$/, handler: async () => jiraProxy("sync-users") },
 
   // ── R&D contract research entries ──
