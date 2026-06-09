@@ -28,6 +28,15 @@ export async function payrollRegisterImport(body: any): Promise<any> {
   const existingEntries = await listAll(client.models.PayrollEntry, { filter: { payrollImportId: { eq: payrollImport!.id } } });
   const entryByDev = new Map(existingEntries.map((e) => [e.developerId, e]));
 
+  // Preload the full developer roster into an email→dev map in one pass. This
+  // is both far cheaper than a filtered list() per row and more robust right
+  // after a bulk-create (a single full scan sees freshly-committed rows that a
+  // per-row GSI-backed filter might briefly miss).
+  const devByEmail = new Map<string, any>();
+  for (const d of await listAll(client.models.Developer)) {
+    devByEmail.set(String(d.email).trim().toLowerCase(), d);
+  }
+
   let imported = 0, skipped = 0;
   const errors: string[] = [];
   for (const row of rows ?? []) {
@@ -35,7 +44,7 @@ export async function payrollRegisterImport(body: any): Promise<any> {
     const grossSalary = parseFloat(String(row.grossSalary).replace(/[$,\s]/g, "")) || 0;
     const sbcAmount = parseFloat(String(row.sbcAmount || "0").replace(/[$,\s]/g, "")) || 0;
     if (!email) { skipped++; continue; }
-    const developer = await findDeveloperByEmail(email);
+    const developer = devByEmail.get(email);
     if (!developer) { errors.push(`Developer not found: ${email}`); skipped++; continue; }
     const existing = entryByDev.get(developer.id);
     if (existing) await client.models.PayrollEntry.update({ id: existing.id, grossSalary, sbcAmount });

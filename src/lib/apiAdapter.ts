@@ -530,10 +530,36 @@ const routes: Route[] = [
     method: "POST",
     re: /^\/api\/developers\/bulk-create$/,
     handler: async ({ body }) => {
-      const rows = Array.isArray(body) ? body : body?.developers ?? [];
-      const created = [];
-      for (const r of rows) created.push((await client.models.Developer.create(r)).data);
-      return { created: created.length };
+      const rows: any[] = Array.isArray(body) ? body : body?.developers ?? [];
+      let created = 0;
+      const errors: string[] = [];
+      for (const r of rows) {
+        const email = String(r?.email || "").trim().toLowerCase();
+        if (!email) {
+          errors.push(`Skipped a row with no email`);
+          continue;
+        }
+        // Developer requires name/email/jiraUserId/role — the modal only sends
+        // name+email, so fill the rest with the same defaults the single-create
+        // route uses. Without these the create fails validation and the later
+        // payroll import reports "Developer not found".
+        const res: any = await client.models.Developer.create({
+          name: String(r?.name || email.split("@")[0]).trim(),
+          email,
+          jiraUserId: String(r?.jiraUserId || "").trim(),
+          role: String(r?.role || "ENG").toUpperCase(),
+          monthlySalary: Number(r?.monthlySalary) || 0,
+          fringeBenefitRate: Number(r?.fringeBenefitRate) || 0.25,
+          stockCompAllocation: Number(r?.stockCompAllocation) || 0,
+          isActive: true,
+        });
+        if (res?.errors?.length) {
+          errors.push(`${email}: ${res.errors.map((e: any) => e?.message).filter(Boolean).join("; ")}`);
+        } else if (res?.data) {
+          created++;
+        }
+      }
+      return { created, errors };
     },
   },
   { method: "GET", re: /^\/api\/developers\/(?<id>[^/]+)$/, handler: async ({ params }) => getDeveloper(params.id) },
