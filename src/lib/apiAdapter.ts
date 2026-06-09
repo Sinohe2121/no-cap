@@ -39,6 +39,7 @@ import { slugReport, portfolio, forecast, amortizationSchedule, budgetVsActuals,
 import { getJiraConfig, saveJiraConfig, getJiraLastSync, jiraProxy } from "./api/jira";
 import { githubEvents, githubRepos, addGithubRepo, deleteGithubRepo, patchGithubRepo, githubSyncStatus } from "./api/github";
 import { getBambooConfig, saveBambooConfig } from "./api/bamboohr";
+import { logicFlow } from "./api/logicFlow";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -469,6 +470,7 @@ const routes: Route[] = [
   { method: "GET", re: /^\/api\/audit\/pack$/, handler: async ({ query }) => auditPack(query) },
   { method: "GET", re: /^\/api\/audit\/commentary$/, handler: async ({ query }) => auditCommentary(query) },
   { method: "GET", re: /^\/api\/audit\/asu-report$/, handler: async () => asuReport() },
+  { method: "GET", re: /^\/api\/logic-flow$/, handler: async () => logicFlow() },
 
   // ── AI flux/variance analysis → flux-analysis Lambda ──
   {
