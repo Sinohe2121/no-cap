@@ -281,7 +281,7 @@ const routes: Route[] = [
         category: body.category,
       });
       if (res?.errors?.length) throw new Error(res.errors[0]?.message ?? "memo generation failed");
-      return { memo: res.data };
+      return { memo: unwrapJson(res.data) };
     },
   },
 
@@ -362,7 +362,7 @@ const routes: Route[] = [
     handler: async () => {
       const r: any = await client.mutations.githubSync({});
       if (r?.errors?.length) throw new Error(r.errors[0]?.message ?? "GitHub sync failed");
-      return r.data;
+      return unwrapJson(r.data);
     },
   },
 
@@ -375,7 +375,7 @@ const routes: Route[] = [
     handler: async ({ body }) => {
       const r: any = await client.mutations.bambooHr({ action: body?.action || "preview", rows: body?.rows ? JSON.stringify(body.rows) : null });
       if (r?.errors?.length) throw new Error(r.errors[0]?.message ?? "BambooHR request failed");
-      return r.data;
+      return unwrapJson(r.data);
     },
   },
 
@@ -481,7 +481,7 @@ const routes: Route[] = [
     handler: async ({ body }) => {
       const res: any = await client.mutations.fluxAnalysis({ comparisonData: JSON.stringify(body.comparisonData), prompt: body.prompt, labelA: body.labelA, labelB: body.labelB });
       if (res?.errors?.length) throw new Error(res.errors[0]?.message ?? "flux analysis failed");
-      return res.data;
+      return unwrapJson(res.data);
     },
   },
 
@@ -627,10 +627,28 @@ const routes: Route[] = [
     handler: async ({ body }) => {
       const res: any = await client.mutations.closePeriod({ month: body.month, year: body.year });
       if (res?.errors?.length) throw new Error(res.errors[0]?.message ?? "period close failed");
-      return res.data;
+      return unwrapJson(res.data);
     },
   },
 ];
+
+/**
+ * Custom mutations/queries declared `.returns(a.json())` map to AppSync's
+ * AWSJSON scalar, which can arrive as a raw JSON *string* rather than a parsed
+ * object (version-dependent in aws-amplify). Callers that read fields off the
+ * result (`.ok`, `.message`, …) get `undefined` from a string — the root cause
+ * of the detail-less Jira "Test Connection" error. Normalize defensively.
+ */
+function unwrapJson(data: unknown): unknown {
+  if (typeof data === "string") {
+    try {
+      return JSON.parse(data);
+    } catch {
+      return data;
+    }
+  }
+  return data;
+}
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {

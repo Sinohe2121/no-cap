@@ -13,6 +13,25 @@ import { client, listAll } from "./_shared";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+/**
+ * Custom mutations declared with `.returns(a.json())` map to the AppSync
+ * AWSJSON scalar, which travels over the wire as a JSON *string*. Depending on
+ * the aws-amplify client version, `res.data` may arrive already-parsed (object)
+ * or as that raw string. If it's a string, the caller reading `.ok`/`.message`
+ * off it gets `undefined` — which is exactly why Test Connection rendered an
+ * error icon with no detail text. Normalize to an object defensively.
+ */
+function unwrapJson(data: any): any {
+  if (typeof data === "string") {
+    try {
+      return JSON.parse(data);
+    } catch {
+      return { ok: false, message: data, error: data };
+    }
+  }
+  return data;
+}
+
 const JIRA_KEYS = [
   "jira_host",
   "jira_user_email",
@@ -97,5 +116,5 @@ export async function jiraProxy(action: "test" | "fields" | "sync" | "sync-users
     const msg = res.errors.map((x: any) => x?.message).filter(Boolean).join("; ") || "Jira request failed";
     return { ok: false, message: msg, error: msg };
   }
-  return res.data;
+  return unwrapJson(res.data);
 }
