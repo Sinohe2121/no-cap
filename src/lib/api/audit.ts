@@ -132,3 +132,93 @@ export async function auditPack(query: URLSearchParams): Promise<any> {
     entries,
   };
 }
+
+const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function generateCommentary(entryType: string, project: any, amount: number, developerCount: number, totalPoints: number, ticketCount: number, month: number, year: number, priorAmount: number | null): string {
+  const period = `${MONTH_ABBR[month - 1]} ${year}`;
+  const changeDesc = priorAmount !== null
+    ? priorAmount === 0 ? " (new this period)" : amount > priorAmount ? ` (↑${fmt(amount - priorAmount)} vs. prior period)` : amount < priorAmount ? ` (↓${fmt(priorAmount - amount)} vs. prior period)` : " (unchanged from prior period)"
+    : "";
+  if (entryType === "CAPITALIZATION") {
+    const devStr = developerCount === 1 ? "1 developer" : `${developerCount} developers`;
+    const ptStr = totalPoints === 1 ? "1 story point" : `${totalPoints} story points`;
+    const asuNote = project.mgmtAuthorized && project.probableToComplete ? " Both ASU 2025-06 criteria (management authorization and probable-to-complete) are satisfied." : " Note: This project does not yet satisfy all ASU 2025-06 capitalization criteria — review authorization status.";
+    return `In ${period}, ${project.name} capitalized ${fmt(amount)}${changeDesc} representing engineering labor costs from ${devStr} across ${ticketCount} tickets (${ptStr} of story work). The project is in ${project.status} phase and is flagged as capitalizable per company policy.${asuNote} Debit: WIP Software Assets | Credit: R&D Salaries / Payroll Expense.`;
+  }
+  if (entryType === "EXPENSE") {
+    const devStr = developerCount === 1 ? "1 developer" : `${developerCount} developers`;
+    const reason = !project.isCapitalizable ? "the project is designated non-capitalizable" : project.status === "PLANNING" ? "the project is in the PLANNING phase (pre-technological feasibility)" : "tickets are classified as bugs, tasks, or maintenance activity";
+    return `In ${period}, ${project.name} expensed ${fmt(amount)}${changeDesc} in R&D costs from ${devStr} across ${ticketCount} tickets. These costs are expensed because ${reason}. Debit: R&D Expense — Software | Credit: Accrued Payroll / Cash.`;
+  }
+  if (entryType === "AMORTIZATION") return `In ${period}, ${project.name} recognized ${fmt(amount)}${changeDesc} in straight-line amortization expense. The project reached production in a prior period and is being amortized over its estimated useful life per ASC 350-40. Debit: Amortization Expense | Credit: Accumulated Amortization — Software.`;
+  return `${entryType} entry of ${fmt(amount)} recorded for ${project.name} in ${period}.`;
+}
+
+export async function auditCommentary(query: URLSearchParams): Promise<any> {
+  const month = parseInt(query.get("month") || "0", 10);
+  const year = parseInt(query.get("year") || "0", 10);
+  if (!month || !year) throw new Error("month and year query params required");
+  const [periods, journals, projects, audits, tickets] = await Promise.all([
+    listAll(client.models.AccountingPeriod), listAll(client.models.JournalEntry), listAll(client.models.Project),
+    listAll(client.models.AuditTrail), listAll(client.models.JiraTicket),
+  ]);
+  const period = periods.find((p) => p.month === month && p.year === year);
+  if (!period) throw Object.assign(new Error("Period not found"), { status: 404 });
+  const projById = new Map(projects.map((p) => [p.id, p]));
+  const ticketById = new Map(tickets.map((t) => [t.id, t]));
+  const auditsByJE = new Map<string, any[]>();
+  for (const a of audits) { const arr = auditsByJE.get(a.journalEntryId) ?? []; arr.push(a); auditsByJE.set(a.journalEntryId, arr); }
+
+  const priorMonth = month === 1 ? 12 : month - 1;
+  const priorYear = month === 1 ? year - 1 : year;
+  const priorPeriod = periods.find((p) => p.month === priorMonth && p.year === priorYear);
+  const priorByProject: Record<string, Record<string, number>> = {};
+  if (priorPeriod) for (const e of journals.filter((j) => j.periodId === priorPeriod.id)) {
+    if (!e.projectId) continue;
+    priorByProject[e.projectId] ??= {};
+    priorByProject[e.projectId][e.entryType] = (priorByProject[e.projectId][e.entryType] || 0) + e.amount;
+  }
+
+  const commentary = journals.filter((e) => e.periodId === period.id && e.projectId && projById.get(e.projectId)).map((entry) => {
+    const project = projById.get(entry.projectId);
+    const trails = auditsByJE.get(entry.id) ?? [];
+    const devNames = new Set(trails.map((t) => t.developerName));
+    const totalPoints = trails.reduce((s, t) => s + (ticketById.get(t.jiraTicketId)?.storyPoints ?? 0), 0);
+    const priorAmount = priorByProject[entry.projectId!]?.[entry.entryType] ?? null;
+    return { entryId: entry.id, entryType: entry.entryType, projectName: project.name, amount: entry.amount, commentary: generateCommentary(entry.entryType, project, entry.amount, devNames.size, totalPoints, trails.length, month, year, priorAmount) };
+  });
+  return { month, year, commentary };
+}
+
+export async function asuReport(): Promise<any> {
+  const [projects, journals, tickets] = await Promise.all([listAll(client.models.Project), listAll(client.models.JournalEntry), listAll(client.models.JiraTicket)]);
+  const jeByProject = new Map<string, any[]>();
+  for (const j of journals) if (j.projectId) { const arr = jeByProject.get(j.projectId) ?? []; arr.push(j); jeByProject.set(j.projectId, arr); }
+  void tickets;
+  const capitalizedProjects = projects.filter((p) => p.isCapitalizable && (p.status === "DEV" || p.status === "LIVE") && (jeByProject.get(p.id)?.length ?? 0) > 0);
+  let totalAtRisk = 0, fullyCompliant = 0, partiallyCompliant = 0, nonCompliant = 0;
+  const assessments = capitalizedProjects
+    .sort((a, b) => (b.accumulatedCost ?? 0) - (a.accumulatedCost ?? 0))
+    .map((project) => {
+      const totalCapitalized = (jeByProject.get(project.id) ?? []).filter((e) => e.entryType === "CAPITALIZATION").reduce((s, e) => s + e.amount, 0);
+      const criteriamet = (project.mgmtAuthorized ? 1 : 0) + (project.probableToComplete ? 1 : 0);
+      const compliant = project.mgmtAuthorized && project.probableToComplete;
+      const atRisk = compliant ? 0 : totalCapitalized;
+      totalAtRisk += atRisk;
+      if (compliant) fullyCompliant++; else if (criteriamet === 1) partiallyCompliant++; else nonCompliant++;
+      let status: string, recommendation: string;
+      if (compliant) { status = "COMPLIANT"; recommendation = "No action required. Project satisfies both ASU 2025-06 capitalization criteria."; }
+      else if (!project.mgmtAuthorized && !project.probableToComplete) { status = "AT_RISK"; recommendation = `Enable both "Management Authorized" and "Probable to Complete" on the project detail page. Without these, ${fmt(totalCapitalized)} in capitalized costs may need to be restated as R&D expense under ASU 2025-06.`; }
+      else if (!project.mgmtAuthorized) { status = "PARTIAL"; recommendation = `Enable "Management Authorized" to complete ASU 2025-06 compliance. ${fmt(totalCapitalized)} at risk without this flag.`; }
+      else { status = "PARTIAL"; recommendation = `Enable "Probable to Complete" to complete ASU 2025-06 compliance. ${fmt(totalCapitalized)} at risk without this flag.`; }
+      return { projectId: project.id, projectName: project.name, projectStatus: project.status, epicKey: project.epicKey, mgmtAuthorized: project.mgmtAuthorized, probableToComplete: project.probableToComplete, criteriamet, totalCriteria: 2, totalCapitalized, atRisk, complianceStatus: status, recommendation };
+    });
+  const total = capitalizedProjects.length;
+  const complianceScore = total === 0 ? 100 : Math.round((fullyCompliant * 100 + partiallyCompliant * 50) / total);
+  const summary = {
+    totalCapitalizedProjects: total, fullyCompliant, partiallyCompliant, nonCompliant, totalAtRisk, complianceScore, standardEffectiveDate: "December 15, 2025",
+    guidance: total === 0 ? "No capitalized DEV or LIVE projects found." : complianceScore === 100 ? "All active capitalized projects satisfy ASU 2025-06 criteria." : `${nonCompliant + partiallyCompliant} project(s) require remediation before the standard takes effect. ${fmt(totalAtRisk)} in capitalized costs is at risk of restatement.`,
+  };
+  return { summary, assessments };
+}

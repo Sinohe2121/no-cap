@@ -29,7 +29,7 @@ import { rollForward, financialReport, quarterlyPl, payrollAudit } from "./api/a
 import { costAllocation, ticketMatrix } from "./api/costAllocation";
 import { periodProjects } from "./api/wizard";
 import { form6765 } from "./api/rdCredit";
-import { auditAnomalies, auditPack } from "./api/audit";
+import { auditAnomalies, auditPack, auditCommentary, asuReport } from "./api/audit";
 import { memosLiveData } from "./api/memosLiveData";
 import { payrollRegisterImport, payrollUpload, rosterCsv } from "./api/imports";
 import { getLogo, search, sbcRegister } from "./api/misc";
@@ -423,6 +423,19 @@ const routes: Route[] = [
   // ── Audit & Compliance (data views; export + AI commentary are follow-ups) ──
   { method: "GET", re: /^\/api\/audit\/anomalies$/, handler: async () => auditAnomalies() },
   { method: "GET", re: /^\/api\/audit\/pack$/, handler: async ({ query }) => auditPack(query) },
+  { method: "GET", re: /^\/api\/audit\/commentary$/, handler: async ({ query }) => auditCommentary(query) },
+  { method: "GET", re: /^\/api\/audit\/asu-report$/, handler: async () => asuReport() },
+
+  // ── AI flux/variance analysis → flux-analysis Lambda ──
+  {
+    method: "POST",
+    re: /^\/api\/reports\/flux-analysis$/,
+    handler: async ({ body }) => {
+      const res: any = await client.mutations.fluxAnalysis({ comparisonData: JSON.stringify(body.comparisonData), prompt: body.prompt, labelA: body.labelA, labelB: body.labelB });
+      if (res?.errors?.length) throw new Error(res.errors[0]?.message ?? "flux analysis failed");
+      return res.data;
+    },
+  },
 
   // ── Cost allocation + ticket matrix ──
   { method: "GET", re: /^\/api\/cost-allocation\/ticket-matrix$/, handler: async () => ticketMatrix() },

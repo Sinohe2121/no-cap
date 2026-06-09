@@ -19,3 +19,6 @@ declare module "$amplify/env/jira-proxy" {
 declare module "$amplify/env/period-close" {
   export const env: any;
 }
+declare module "$amplify/env/flux-analysis" {
+  export const env: any;
+}

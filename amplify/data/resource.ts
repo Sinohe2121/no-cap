@@ -4,6 +4,7 @@ import { memoGenerate } from "../functions/memo-generate/resource";
 import { githubWebhook } from "../functions/github-webhook/resource";
 import { jiraProxy } from "../functions/jira-proxy/resource";
 import { periodClose } from "../functions/period-close/resource";
+import { fluxAnalysis } from "../functions/flux-analysis/resource";
 
 /**
  * no-cap data model — ported from the pre-workbench Prisma/Postgres schema
@@ -384,6 +385,14 @@ const schema = a.schema({
     .returns(a.json())
     .handler(a.handler.function(periodClose))
     .authorization((allow) => [allow.authenticated()]),
+
+  // ─── Custom mutation: AI flux/variance analysis (Lambda-backed) ───
+  fluxAnalysis: a
+    .mutation()
+    .arguments({ comparisonData: a.json().required(), prompt: a.string().required(), labelA: a.string(), labelB: a.string() })
+    .returns(a.json())
+    .handler(a.handler.function(fluxAnalysis))
+    .authorization((allow) => [allow.authenticated()]),
 })
   // Grant the Lambdas access to all models (schema-level; per-model
   // allow.authenticated() still governs browser/client access).
@@ -393,6 +402,7 @@ const schema = a.schema({
     allow.resource(githubWebhook),
     allow.resource(jiraProxy),
     allow.resource(periodClose),
+    allow.resource(fluxAnalysis),
   ]);
 
 export type Schema = ClientSchema<typeof schema>;
