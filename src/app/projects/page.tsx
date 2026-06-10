@@ -2,8 +2,10 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { FolderKanban, Ticket, LayoutDashboard, Activity, TrendingUp, DollarSign, Clock } from 'lucide-react';
+import { useRouter } from 'next/navigation';
+import { FolderKanban, Ticket, LayoutDashboard, Activity, TrendingUp, DollarSign, Clock, Download } from 'lucide-react';
 import { Card } from '@/components/ui/Card';
+import { Button } from '@/components/ui/Button';
 import { CHART_SEMANTIC, TOOLTIP_STYLE } from '@/lib/chartColors';
 import { usePeriod } from '@/context/PeriodContext';
 import {
@@ -78,6 +80,7 @@ const CustomTooltip = ({ active, payload, label }: { active?: boolean; payload?:
 };
 
 export default function ProjectsDashboardPage() {
+    const router = useRouter();
     const [projectCount, setProjectCount] = useState<number | null>(null);
     const [ticketCount, setTicketCount] = useState<number | null>(null);
     const [heatmapData, setHeatmapData] = useState<HeatmapData[]>([]);
@@ -249,6 +252,9 @@ export default function ProjectsDashboardPage() {
                         <Ticket className="w-4 h-4" style={{ color: '#4141A2' }} />
                         Tickets Tracker
                     </Link>
+                    <Button onClick={() => router.push('/projects/import')}>
+                        <Download className="w-4 h-4" /> Import Period
+                    </Button>
                 </div>
             </div>
 
