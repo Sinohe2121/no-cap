@@ -43,14 +43,10 @@ interface AddDevForm {
     email: string;
     jiraUserId: string;
     role: string;
-    monthlySalary: string;
-    fringeBenefitRate: string;
-    stockCompAllocation: string;
 }
 
 const EMPTY_FORM: AddDevForm = {
     name: '', email: '', jiraUserId: '', role: 'ENG',
-    monthlySalary: '', fringeBenefitRate: '25', stockCompAllocation: '0',
 };
 
 export default function DevelopersPage() {
@@ -89,9 +85,6 @@ export default function DevelopersPage() {
                     email: form.email,
                     jiraUserId: form.jiraUserId,
                     role: form.role,
-                    monthlySalary: parseFloat(form.monthlySalary) || 0,
-                    fringeBenefitRate: (parseFloat(form.fringeBenefitRate) || 25) / 100,
-                    stockCompAllocation: parseFloat(form.stockCompAllocation) || 0,
                 }),
             });
             if (!res.ok) {
@@ -147,6 +140,7 @@ export default function DevelopersPage() {
                         <tr>
                             <th>Developer</th>
                             <th>Role</th>
+                            <th className="text-center">Jira User ID</th>
                             <th className="text-right">Loaded Cost</th>
                             <th className="text-right">Cap %</th>
                             <th className="text-right">Exp %</th>
@@ -174,6 +168,16 @@ export default function DevelopersPage() {
                                     </td>
                                     <td>
                                         <span className="badge" style={{ background: rs.bg, color: rs.color }}>{dev.role}</span>
+                                    </td>
+                                    <td className="text-center">
+                                        <input
+                                            type="checkbox"
+                                            checked={Boolean(dev.jiraUserId && dev.jiraUserId.trim())}
+                                            readOnly
+                                            title={dev.jiraUserId && dev.jiraUserId.trim() ? `Jira User ID: ${dev.jiraUserId}` : 'No Jira User ID'}
+                                            className="w-4 h-4 rounded pointer-events-none"
+                                            style={{ accentColor: '#21944E', verticalAlign: 'middle' }}
+                                        />
                                     </td>
                                     <td className="text-right text-sm font-semibold" style={{ color: '#3F4450' }}>{fmt(dev.loadedCost)}</td>
                                     <td className="text-right">
@@ -256,60 +260,6 @@ export default function DevelopersPage() {
                                     placeholder="e.g. alice.chen or 5c9f3..."
                                 />
                             </div>
-
-                            <div className="grid grid-cols-3 gap-3">
-                                <div>
-                                    <label className="form-label">Monthly Salary ($)</label>
-                                    <input
-                                        type="number"
-                                        min="0"
-                                        className="form-input"
-                                        value={form.monthlySalary}
-                                        onChange={(e) => setForm({ ...form, monthlySalary: e.target.value })}
-                                        placeholder="12500"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="form-label">Fringe Rate (%)</label>
-                                    <input
-                                        type="number"
-                                        min="0"
-                                        max="100"
-                                        step="0.1"
-                                        className="form-input"
-                                        value={form.fringeBenefitRate}
-                                        onChange={(e) => setForm({ ...form, fringeBenefitRate: e.target.value })}
-                                        placeholder="25"
-                                    />
-                                </div>
-                                <div>
-                                    <label className="form-label">Stock Comp ($/mo)</label>
-                                    <input
-                                        type="number"
-                                        min="0"
-                                        className="form-input"
-                                        value={form.stockCompAllocation}
-                                        onChange={(e) => setForm({ ...form, stockCompAllocation: e.target.value })}
-                                        placeholder="0"
-                                    />
-                                </div>
-                            </div>
-
-                            {/* Loaded cost preview */}
-                            {form.monthlySalary && (
-                                <div className="rounded-xl p-3" style={{ background: '#F6F6F9' }}>
-                                    <p className="text-xs" style={{ color: '#A4A9B6' }}>
-                                        Loaded monthly cost:{' '}
-                                        <strong style={{ color: '#3F4450' }}>
-                                            {fmt(
-                                                (parseFloat(form.monthlySalary) || 0) *
-                                                (1 + (parseFloat(form.fringeBenefitRate) || 0) / 100) +
-                                                (parseFloat(form.stockCompAllocation) || 0)
-                                            )}
-                                        </strong>
-                                    </p>
-                                </div>
-                            )}
 
                             {error && (
                                 <p className="text-xs" style={{ color: '#FA4338' }}>{error}</p>

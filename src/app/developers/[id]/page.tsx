@@ -64,9 +64,6 @@ export default function DeveloperDetailPage() {
         email: '',
         jiraUserId: '',
         role: 'ENG',
-        monthlySalary: '',
-        stockCompAllocation: '',
-        fringeBenefitRate: '',
         isActive: true,
     });
 
@@ -85,9 +82,6 @@ export default function DeveloperDetailPage() {
                     email: data.email,
                     jiraUserId: data.jiraUserId,
                     role: data.role,
-                    monthlySalary: String(data.monthlySalary),
-                    stockCompAllocation: String(data.stockCompAllocation),
-                    fringeBenefitRate: String((data.fringeBenefitRate * 100).toFixed(1)),
                     isActive: data.isActive,
                 });
             } catch (e) {
@@ -110,9 +104,6 @@ export default function DeveloperDetailPage() {
                     email: form.email,
                     jiraUserId: form.jiraUserId,
                     role: form.role,
-                    monthlySalary: parseFloat(form.monthlySalary),
-                    stockCompAllocation: parseFloat(form.stockCompAllocation),
-                    fringeBenefitRate: parseFloat(form.fringeBenefitRate) / 100,
                     isActive: form.isActive,
                 }),
             });
@@ -120,7 +111,6 @@ export default function DeveloperDetailPage() {
             // Reload the full computed record
             const refreshed = await fetch(`/api/developers/${params.id}`).then((r) => r.json());
             setDev(refreshed);
-            setForm((f) => ({ ...f, fringeBenefitRate: String((refreshed.fringeBenefitRate * 100).toFixed(1)) }));
             setEditing(false);
         } catch {
             setSaveError('Failed to save. Please try again.');
@@ -229,19 +219,6 @@ export default function DeveloperDetailPage() {
                                 <option value="DESIGN">Design</option>
                             </select>
                         </div>
-                        <div>
-                            <label className="text-xs font-semibold uppercase tracking-wider block mb-1.5" style={{ color: '#717684' }}>Monthly Salary ($)</label>
-                            <input className="form-input" type="number" value={form.monthlySalary} onChange={(e) => setForm({ ...form, monthlySalary: e.target.value })} />
-                        </div>
-                        <div>
-                            <label className="text-xs font-semibold uppercase tracking-wider block mb-1.5" style={{ color: '#717684' }}>Stock Comp / Month ($)</label>
-                            <input className="form-input" type="number" value={form.stockCompAllocation} onChange={(e) => setForm({ ...form, stockCompAllocation: e.target.value })} />
-                        </div>
-                        <div>
-                            <label className="text-xs font-semibold uppercase tracking-wider block mb-1.5" style={{ color: '#717684' }}>Fringe Benefit Rate (%)</label>
-                            <input className="form-input" type="number" step="0.1" value={form.fringeBenefitRate} onChange={(e) => setForm({ ...form, fringeBenefitRate: e.target.value })} />
-                            <p className="text-[11px] mt-1" style={{ color: '#A4A9B6' }}>e.g. 28 = 28%  ·  Overrides the global default for this person</p>
-                        </div>
                         <div className="flex flex-col justify-center">
                             <label className="text-xs font-semibold uppercase tracking-wider block mb-2" style={{ color: '#717684' }}>Status</label>
                             <label className="flex items-center gap-3 cursor-pointer">
@@ -260,21 +237,6 @@ export default function DeveloperDetailPage() {
                                 </span>
                             </label>
                         </div>
-                    </div>
-
-                    {/* Preview new loaded cost */}
-                    <div className="rounded-xl p-4 mb-4" style={{ background: '#F6F6F9' }}>
-                        <p className="text-xs" style={{ color: '#717684' }}>
-                            Preview loaded cost with these values:{'  '}
-                            <strong style={{ color: '#3F4450' }}>
-                                {formatCurrency(
-                                    (parseFloat(form.monthlySalary) || 0) * (1 + (parseFloat(form.fringeBenefitRate) || 0) / 100)
-                                    + (parseFloat(form.stockCompAllocation) || 0)
-                                )}
-                                /mo
-                            </strong>
-                            {'  '}= ${form.monthlySalary} salary + {form.fringeBenefitRate}% fringe + ${form.stockCompAllocation} stock
-                        </p>
                     </div>
 
                     {saveError && <p className="text-sm mb-3" style={{ color: '#FA4338' }}>{saveError}</p>}
