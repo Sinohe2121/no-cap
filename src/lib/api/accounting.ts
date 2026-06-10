@@ -4,7 +4,7 @@
  * (The 723-line period-close POST that generates journal entries is a separate
  * follow-up; this covers the read paths the Accounting pages use.)
  */
-import { client, listAll, calculateAmortization } from "./_shared";
+import { client, listAll, calculateAmortization, isTicketActiveInPeriod } from "./_shared";
 import { ENTRY_TYPES } from "@/lib/constants";
 
 // GET /api/accounting — accounting-period list with per-period JE summary.
@@ -38,14 +38,80 @@ export async function accountingSummary(): Promise<any> {
         totalAdjustment: p.totalAdjustment ?? undefined,
         generatedBy: p.generatedBy ?? null,
         generatedAt: p.generatedAt ?? null,
+        reviewedBy: p.reviewedBy ?? null,
+        reviewedAt: p.reviewedAt ?? null,
+        lockedBy: p.lockedBy ?? null,
+        lockedAt: p.lockedAt ?? null,
         journalEntries: [], entriesLoaded: false,
       };
     });
 }
 
-// PATCH /api/accounting — update an accounting period's status.
+/** Unwrap an AWSJSON mutation result (string or object) and normalize errors. */
+function unwrapMutation(res: any): any {
+  if (res?.errors?.length) throw new Error(res.errors.map((e: any) => e?.message).filter(Boolean).join("; ") || "mutation failed");
+  const data = typeof res?.data === "string" ? (() => { try { return JSON.parse(res.data); } catch { return res.data; } })() : res?.data;
+  if (data?.__status && data?.error) throw Object.assign(new Error(data.error), { status: data.__status });
+  return data;
+}
+
+// POST /api/accounting/control — review / lock / reopen via the periodControl
+// mutation (captures the caller's identity, enforces maker-checker, appends
+// ControlEvents). AccountingPeriod is read-only from the browser.
+export async function periodControlAction(body: any): Promise<any> {
+  const { action, month, year } = body ?? {};
+  if (!action || !month || !year) throw Object.assign(new Error("action, month and year are required"), { status: 400 });
+  return unwrapMutation(await (client as any).mutations.periodControl({ action, month, year }));
+}
+
+// PATCH /api/accounting — legacy lock/reopen shape ({ periodId, status });
+// translated onto the periodControl mutation so the maker-checker control
+// can't be bypassed by the old client-side write.
 export async function updatePeriodStatus(body: any): Promise<any> {
-  return (await client.models.AccountingPeriod.update({ id: body.periodId, status: body.status })).data;
+  const period = (await client.models.AccountingPeriod.get({ id: body.periodId })).data;
+  if (!period) throw Object.assign(new Error("Period not found"), { status: 404 });
+  const action = body.status === "CLOSED" ? "LOCK" : "REOPEN";
+  return periodControlAction({ action, month: period.month, year: period.year });
+}
+
+// GET /api/accounting/checklist?month&year — close-checklist state + evidence log.
+export async function accountingChecklist(query: URLSearchParams): Promise<any> {
+  const month = parseInt(query.get("month") || "0", 10);
+  const year = parseInt(query.get("year") || "0", 10);
+  if (!month || month < 1 || month > 12 || !year) throw Object.assign(new Error("Valid month and year required"), { status: 400 });
+  const startDate = new Date(year, month - 1, 1);
+  const endDate = new Date(year, month, 0, 23, 59, 59);
+  const [periods, imports, tickets] = await Promise.all([
+    listAll(client.models.AccountingPeriod),
+    listAll(client.models.PayrollImport),
+    listAll(client.models.JiraTicket),
+  ]);
+  const period = periods.find((p) => p.month === month && p.year === year) ?? null;
+  const payrollCount = imports.filter((i) => { const d = new Date(i.payDate); return d >= startDate && d <= endDate; }).length;
+  const periodLabel = imports.filter((i) => { const d = new Date(i.payDate); return d >= startDate && d <= endDate; })[0]?.label
+    ?? `${["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][month - 1]} ${year}`;
+  const activeTickets = tickets.filter((t) => isTicketActiveInPeriod(
+    { importPeriod: t.importPeriod ?? null, resolutionDate: t.resolutionDate ? new Date(t.resolutionDate) : null }, periodLabel,
+  ));
+  const unassigned = activeTickets.filter((t) => !t.assigneeId).length;
+  const events = period
+    ? (await listAll(client.models.ControlEvent, { filter: { periodId: { eq: period.id } } }))
+        .sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime())
+        .map((e) => ({ action: e.action, actor: e.actor, detail: e.detail, at: e.createdAt }))
+    : [];
+  return {
+    month, year,
+    steps: {
+      payrollImported: { done: payrollCount > 0, detail: payrollCount > 0 ? `${payrollCount} import(s) in period` : "No payroll imported" },
+      ticketsImported: { done: activeTickets.length > 0, detail: activeTickets.length > 0 ? `${activeTickets.length} active ticket(s)` : "No tickets active in period" },
+      unmatchedResolved: { done: unassigned === 0, detail: unassigned === 0 ? "All active tickets have an assignee" : `${unassigned} active ticket(s) without an assignee` },
+      entriesGenerated: { done: !!period?.generatedAt, by: period?.generatedBy ?? null, at: period?.generatedAt ?? null },
+      reviewed: { done: !!period?.reviewedAt, by: period?.reviewedBy ?? null, at: period?.reviewedAt ?? null },
+      locked: { done: period?.status === "CLOSED", by: period?.lockedBy ?? null, at: period?.lockedAt ?? null },
+    },
+    status: period?.status ?? null,
+    events,
+  };
 }
 
 // GET /api/accounting/export?month&year — journal-entries CSV for one period.

@@ -171,12 +171,33 @@ const schema = a.schema({
       // Actor attribution: who last generated entries for this period, when.
       generatedBy: a.string(),
       generatedAt: a.datetime(),
+      // Close-control trail: review sign-off and lock, each with actor + time.
+      reviewedBy: a.string(),
+      reviewedAt: a.datetime(),
+      lockedBy: a.string(),
+      lockedAt: a.datetime(),
       journalEntries: a.hasMany("JournalEntry", "periodId"),
+      controlEvents: a.hasMany("ControlEvent", "periodId"),
     })
     .secondaryIndexes((index) => [index("year").sortKeys(["month"]).name("periodsByYearMonth")])
-    // Clients may read and lock/reopen (update) periods, but only the
-    // period-close Lambda creates them; nobody deletes them from the browser.
-    .authorization((allow) => [allow.authenticated().to(["read", "update"])]),
+    // READ-ONLY for clients: generation goes through the closePeriod mutation
+    // and review/lock/reopen through periodControl — both capture the caller's
+    // identity and append ControlEvents. Direct status flips from the browser
+    // would bypass the maker-checker control.
+    .authorization((allow) => [allow.authenticated().to(["read"])]),
+
+  // ─── Control Events (append-only close-control evidence log) ─────
+  // Written exclusively by the period-close Lambda; the browser can only read.
+  ControlEvent: a
+    .model({
+      action: a.string().required(), // GENERATE | REVIEW | LOCK | REOPEN
+      actor: a.string().required(),
+      detail: a.string(),
+      periodId: a.id().required(),
+      period: a.belongsTo("AccountingPeriod", "periodId"),
+    })
+    .secondaryIndexes((index) => [index("periodId").name("controlEventsByPeriodId")])
+    .authorization((allow) => [allow.authenticated().to(["read"])]),
 
   // ─── Journal Entries (immutable from the client — Lambda writes only) ──
   JournalEntry: a
@@ -434,6 +455,16 @@ const schema = a.schema({
   closePeriod: a
     .mutation()
     .arguments({ month: a.integer().required(), year: a.integer().required() })
+    .returns(a.json())
+    .handler(a.handler.function(periodClose))
+    .authorization((allow) => [allow.authenticated()]),
+
+  // ─── Custom mutation: period close-controls (review / lock / reopen) ──
+  // Same Lambda as closePeriod; captures the caller's identity, enforces
+  // maker-checker (reviewer ≠ generator), and appends ControlEvents.
+  periodControl: a
+    .mutation()
+    .arguments({ action: a.string().required(), month: a.integer().required(), year: a.integer().required() })
     .returns(a.json())
     .handler(a.handler.function(periodClose))
     .authorization((allow) => [allow.authenticated()]),
