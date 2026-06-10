@@ -235,12 +235,12 @@ export default function ProjectsPage() {
                 </Link>
             </div>
 
-            <div className="flex items-center justify-between mb-8">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-8">
                 <div>
                     <h1 className="section-header">Projects Table</h1>
                     <p className="section-subtext">Manage software assets and capitalization status</p>
                 </div>
-                <div className="flex items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3">
                     <Link
                         href="/projects/details"
                         className="inline-flex items-center justify-center gap-2 rounded-lg font-semibold transition-colors px-4 py-2 text-sm"
@@ -262,17 +262,21 @@ export default function ProjectsPage() {
 
 
             <Card>
+                {/* Wide table: scrolls inside the card on narrow viewports
+                    instead of clipping the trailing action column; lower-
+                    priority columns collapse below lg/xl. */}
+                <div className="table-scroll">
                 <table className="data-table">
                     <thead>
                         <tr>
                             <th>Project</th>
                             <th>Status</th>
-                            <th>QRE</th>
+                            <th className="hidden lg:table-cell">QRE</th>
                             <th>Treatment</th>
                             <th className="text-right">Capitalized</th>
-                            <th className="text-right">Depreciation</th>
+                            <th className="text-right hidden lg:table-cell">Depreciation</th>
                             <th className="text-right">Net Asset Value</th>
-                            <th className="text-right">Tickets</th>
+                            <th className="text-right hidden xl:table-cell">Tickets</th>
                             <th></th>
                         </tr>
                     </thead>
@@ -320,7 +324,7 @@ export default function ProjectsPage() {
                                         )}
                                     </div>
                                 </td>
-                                <td>
+                                <td className="hidden lg:table-cell">
                                     <button
                                         onClick={() => toggleQRE(project)}
                                         className={`toggle-switch ${project.isQRE ? 'active' : ''}`}
@@ -344,20 +348,20 @@ export default function ProjectsPage() {
                                 <td className="text-right">
                                     <span className="text-sm font-semibold" style={{ color: project.allocatedAmount > 0 ? '#4141A2' : '#3F4450' }}>{formatCurrency(project.allocatedAmount)}</span>
                                 </td>
-                                <td className="text-right">
+                                <td className="text-right hidden lg:table-cell">
                                     <span className="text-sm font-semibold" style={{ color: project.depreciation > 0 ? '#FA4338' : '#A4A9B6' }}>{formatCurrency(project.depreciation)}</span>
                                 </td>
                                 <td className="text-right">
                                     <span className="text-sm font-bold" style={{ color: project.netAssetValue > 0 ? '#21944E' : '#A4A9B6' }}>{formatCurrency(project.netAssetValue)}</span>
                                 </td>
-                                <td className="text-right">
+                                <td className="text-right hidden xl:table-cell">
                                     <div className="flex items-center justify-end gap-2">
                                         <Badge className="text-[10px]" style={{ background: '#EBF5EF', color: '#21944E' }}>{Number.isInteger(project.storyPoints) ? project.storyPoints.toFixed(1) : project.storyPoints.toFixed(1)} SP</Badge>
                                         <Badge className="text-[10px]" style={{ background: '#FFF5F5', color: '#FA4338' }}>{project.bugCount} bugs</Badge>
                                     </div>
                                 </td>
                                 <td>
-                                    <div className="flex items-center gap-2">
+                                    <div className="flex items-center gap-2 whitespace-nowrap">
                                         <Link href={`/projects/${project.id}/tickets`} className="btn-ghost text-xs">
                                             <Ticket className="w-3 h-3" /> Tickets
                                         </Link>
@@ -370,6 +374,7 @@ export default function ProjectsPage() {
                         ))}
                     </tbody>
                 </table>
+                </div>
             </Card>
 
             {/* ─── New Project Modal ─── */}
