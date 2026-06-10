@@ -15,6 +15,7 @@
  */
 import { fetchUserAttributes, fetchAuthSession } from "aws-amplify/auth";
 import { client } from "@/client";
+import { listAll } from "@/lib/api/_shared";
 
 export interface AccessInfo {
   email: string;
@@ -50,8 +51,9 @@ export function resolveAccess(): Promise<AccessInfo> {
       const { email, name } = await currentIdentity();
       if (!email) return { email: "", name, authorized: false, role: "VIEWER" };
 
-      // Already provisioned?
-      const existing = (await client.models.User.list({ filter: { email: { eq: email } }, limit: 1 })).data?.[0];
+      // Already provisioned? Paginated filtered scan — `filter` + `limit: 1`
+      // only filters the first row scanned (see _shared.findGlobalConfig).
+      const existing = (await listAll(client.models.User, { filter: { email: { eq: email } } }))[0];
       if (existing) return { email, name, authorized: true, role: existing.role || "VIEWER" };
 
       // First-run bootstrap: empty registry → first signer becomes ADMIN.
