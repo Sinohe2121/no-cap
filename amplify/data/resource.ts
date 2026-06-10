@@ -6,7 +6,6 @@ import { jiraProxy } from "../functions/jira-proxy/resource";
 import { periodClose } from "../functions/period-close/resource";
 import { fluxAnalysis } from "../functions/flux-analysis/resource";
 import { githubSync } from "../functions/github-sync/resource";
-import { bamboohr } from "../functions/bamboohr/resource";
 
 /**
  * no-cap data model — ported from the pre-workbench Prisma/Postgres schema
@@ -230,13 +229,13 @@ const schema = a.schema({
     .authorization((allow) => [allow.authenticated()]),
 
   // ─── Integration Secrets (API tokens) — WRITE-ONLY from the client ──
-  // Jira/BambooHR tokens used to live in GlobalConfig, where any signed-in
-  // user could read them with one list call. Clients may save/rotate/delete a
-  // secret but never read it back; only the integration Lambdas (schema-level
+  // Jira tokens used to live in GlobalConfig, where any signed-in user could
+  // read them with one list call. Clients may save/rotate/delete a secret but
+  // never read it back; only the integration Lambdas (schema-level
   // allow.resource grants) read values.
   IntegrationSecret: a
     .model({
-      key: a.string().required(), // e.g. "jira_api_token" | "bamboo_api_key"
+      key: a.string().required(), // e.g. "jira_api_token"
       value: a.string().required(),
     })
     .secondaryIndexes((index) => [index("key").name("integrationSecretsByKey")])
@@ -447,9 +446,8 @@ const schema = a.schema({
     .handler(a.handler.function(fluxAnalysis))
     .authorization((allow) => [allow.authenticated()]),
 
-  // ─── Custom mutations: GitHub PR sync + BambooHR directory (Lambda-backed) ──
+  // ─── Custom mutation: GitHub PR sync (Lambda-backed) ──
   githubSync: a.mutation().arguments({}).returns(a.json()).handler(a.handler.function(githubSync)).authorization((allow) => [allow.authenticated()]),
-  bambooHr: a.mutation().arguments({ action: a.string().required(), rows: a.json() }).returns(a.json()).handler(a.handler.function(bamboohr)).authorization((allow) => [allow.authenticated()]),
 })
   // Grant the Lambdas access to all models (schema-level; per-model
   // allow.authenticated() still governs browser/client access).
@@ -461,7 +459,6 @@ const schema = a.schema({
     allow.resource(periodClose),
     allow.resource(fluxAnalysis),
     allow.resource(githubSync),
-    allow.resource(bamboohr),
   ]);
 
 export type Schema = ClientSchema<typeof schema>;

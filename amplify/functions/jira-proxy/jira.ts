@@ -57,7 +57,7 @@ async function loadConfig(client: any): Promise<Record<string, string>> {
 
 // Secrets the client may save (write-only model — the browser can't read them
 // back, so the upsert-by-key has to happen here, server-side).
-const SECRET_KEYS = new Set(["jira_api_token", "bamboo_api_key"]);
+const SECRET_KEYS = new Set(["jira_api_token"]);
 
 export async function saveSecret(client: any, payload: { key?: string; value?: string }): Promise<any> {
   const key = String(payload?.key || "");
