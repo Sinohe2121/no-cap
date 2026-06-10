@@ -3,12 +3,12 @@
  * /api/rd-credit/form6765 — ported from src/app/api/rd-credit/form6765.
  * QRE wage allocation by applied SP × QRE-ticket ratio, plus contract research.
  */
-import { client, listAll, configValue, isTicketActiveInPeriod } from "./_shared";
+import { client, listAll, isTicketActiveInPeriod, loadEngineConfig, makeAppliedSP } from "./_shared";
 
 export async function form6765(query: URLSearchParams): Promise<any> {
   const year = parseInt(query.get("year") || String(new Date().getFullYear()), 10);
-  const [fringeRaw, imports, entries, developers, tickets, projects, contractors] = await Promise.all([
-    configValue("FRINGE_BENEFIT_RATE"),
+  const [ec, imports, entries, developers, tickets, projects, contractors] = await Promise.all([
+    loadEngineConfig(),
     listAll(client.models.PayrollImport),
     listAll(client.models.PayrollEntry),
     listAll(client.models.Developer),
@@ -16,7 +16,10 @@ export async function form6765(query: URLSearchParams): Promise<any> {
     listAll(client.models.Project),
     listAll(client.models.ContractResearch),
   ]);
-  const globalFringeRate = fringeRaw ? parseFloat(fringeRaw) : 0.25;
+  const globalFringeRate = ec.fringeRate;
+  // Applied SP (engine fallbacks), not raw storyPoints — the file's own
+  // docstring promises "applied SP" and zero-point tickets dropped out of QRE.
+  const appliedSP = makeAppliedSP(ec);
   const devById = new Map(developers.map((d) => [d.id, d]));
   const projById = new Map(projects.map((p) => [p.id, p]));
   const entriesByImport = new Map<string, any[]>();
@@ -33,14 +36,14 @@ export async function form6765(query: URLSearchParams): Promise<any> {
   const projectQREMap: Record<string, any> = {};
   for (const imp of yearImports) {
     const fringeRate = imp.fringeBenefitRate ?? globalFringeRate;
-    const meetingRate = imp.meetingTimeRate ?? 0;
+    const meetingRate = imp.meetingTimeRate ?? ec.meetingRate;
     const periodTickets = allTickets.filter((t) => isTicketActiveInPeriod(asActive(t), imp.label));
     const devTotalSP: Record<string, number> = {};
     const devQRESP: Record<string, number> = {};
     for (const t of periodTickets) {
       if (!t.assigneeId) continue;
-      devTotalSP[t.assigneeId] = (devTotalSP[t.assigneeId] || 0) + t.storyPoints;
-      if (ticketQREMap.get(t.id)) devQRESP[t.assigneeId] = (devQRESP[t.assigneeId] || 0) + t.storyPoints;
+      devTotalSP[t.assigneeId] = (devTotalSP[t.assigneeId] || 0) + appliedSP(t);
+      if (ticketQREMap.get(t.id)) devQRESP[t.assigneeId] = (devQRESP[t.assigneeId] || 0) + appliedSP(t);
     }
     for (const entry of entriesByImport.get(imp.id) ?? []) {
       const dev = devById.get(entry.developerId);
@@ -56,7 +59,7 @@ export async function form6765(query: URLSearchParams): Promise<any> {
       if (totalSP === 0) continue;
       const devTickets = periodTickets.filter((t) => t.assigneeId === dev.id && ticketQREMap.get(t.id));
       const byProject: Record<string, number> = {};
-      for (const t of devTickets) { const pid = t.projectId || "__unlinked__"; byProject[pid] = (byProject[pid] || 0) + t.storyPoints; }
+      for (const t of devTickets) { const pid = t.projectId || "__unlinked__"; byProject[pid] = (byProject[pid] || 0) + appliedSP(t); }
       for (const [pid, sp] of Object.entries(byProject)) {
         const proj = projById.get(pid);
         projectQREMap[pid] ??= { projectId: pid, projectName: proj?.name || "Unlinked", isQRE: proj?.isQRE ?? false, qreWages: 0 };

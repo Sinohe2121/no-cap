@@ -3,17 +3,20 @@
  * /api/reports/* — ported from src/app/api/reports/*. Aggregations reproduced
  * over the Amplify Data client. (flux-analysis is AI → separate Lambda.)
  */
-import { client, listAll, calculateAmortization, getQualifyingPeriodLabels, periodLabelsThrough , jsonField } from "./_shared";
+import { client, listAll, calculateAmortization, getQualifyingPeriodLabels, periodLabelsThrough, jsonField, loadEngineConfig, classifyTicketFull, parsePeriodLabel } from "./_shared";
 import { ENTRY_TYPES } from "@/lib/constants";
 
 const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 // ── /api/reports/:slug (asset-value | ytd-amortization) ──
 export async function slugReport(slug: string): Promise<any> {
-  const projects = await listAll(client.models.Project, { filter: { isCapitalizable: { eq: true } } });
+  const [projects, ec] = await Promise.all([
+    listAll(client.models.Project, { filter: { isCapitalizable: { eq: true } } }),
+    loadEngineConfig(),
+  ]);
   const now = new Date();
   const amortOf = (p: any) =>
-    calculateAmortization(p.accumulatedCost ?? 0, p.startingBalance ?? 0, p.startingAmortization ?? 0, p.amortizationMonths ?? 36, p.launchDate ? new Date(p.launchDate) : null, now);
+    calculateAmortization(p.accumulatedCost ?? 0, p.startingBalance ?? 0, p.startingAmortization ?? 0, p.amortizationMonths ?? ec.defaultAmortLife, p.launchDate ? new Date(p.launchDate) : null, now);
 
   if (slug === "asset-value") {
     const rows = [...projects]
@@ -54,11 +57,12 @@ export async function portfolio(query: URLSearchParams): Promise<any> {
   const startIdx = toIdx(periodStart.getFullYear(), periodStart.getMonth() + 1);
   const windowMonths = Math.max(1, endIdx - startIdx + 1);
 
-  const [projects, journals, periods, tickets] = await Promise.all([
+  const [projects, journals, periods, tickets, ec] = await Promise.all([
     listAll(client.models.Project, { filter: { isCapitalizable: { eq: true } } }),
     listAll(client.models.JournalEntry),
     listAll(client.models.AccountingPeriod),
     listAll(client.models.JiraTicket),
+    loadEngineConfig(),
   ]);
   const periodById = new Map(periods.map((p) => [p.id, p]));
   const ticketCountByProject = new Map<string, number>();
@@ -84,12 +88,12 @@ export async function portfolio(query: URLSearchParams): Promise<any> {
     }
     const costBasis = (p.startingBalance ?? 0) + postedCapThroughEnd;
     const accumulatedAmortization = (p.startingAmortization ?? 0) + postedAmortThroughEnd;
-    const amort = calculateAmortization(p.accumulatedCost ?? 0, p.startingBalance ?? 0, p.startingAmortization ?? 0, p.amortizationMonths ?? 36, p.launchDate ? new Date(p.launchDate) : null, periodEnd);
+    const amort = calculateAmortization(p.accumulatedCost ?? 0, p.startingBalance ?? 0, p.startingAmortization ?? 0, p.amortizationMonths ?? ec.defaultAmortLife, p.launchDate ? new Date(p.launchDate) : null, periodEnd);
     return {
       id: p.id, name: p.name, epicKey: p.epicKey, status: p.status, costBasis, accumulatedAmortization,
       netBookValue: Math.max(0, costBasis - accumulatedAmortization), monthlyAmortizationRate: postedAmortInWindow / windowMonths,
       usefulLifeMonths: p.amortizationMonths, monthsElapsed: amort.monthsElapsed,
-      monthsRemaining: p.launchDate ? Math.max(0, (p.amortizationMonths ?? 36) - amort.monthsElapsed) : null,
+      monthsRemaining: p.launchDate ? Math.max(0, (p.amortizationMonths ?? ec.defaultAmortLife) - amort.monthsElapsed) : null,
       launchDate: p.launchDate, startDate: p.startDate, mgmtAuthorized: p.mgmtAuthorized, probableToComplete: p.probableToComplete,
       fullyAmortized: costBasis > 0 && accumulatedAmortization >= costBasis, ticketCount: ticketCountByProject.get(p.id) ?? 0, capThisPeriod: postedCapInWindow,
     };
@@ -166,10 +170,11 @@ export async function forecast(): Promise<any> {
 // ── /api/reports/amortization-schedule ──
 export async function amortizationSchedule(query: URLSearchParams): Promise<any> {
   const projectId = query.get("projectId");
-  const [allProjects, allOverrides, allTickets] = await Promise.all([
+  const [allProjects, allOverrides, allTickets, ec] = await Promise.all([
     listAll(client.models.Project, { filter: { isCapitalizable: { eq: true } } }),
     listAll(client.models.AmortizationOverride),
     listAll(client.models.JiraTicket),
+    loadEngineConfig(),
   ]);
   const projects = allProjects
     .filter((p) => ["DEV", "LIVE"].includes(p.status) && (!projectId || p.id === projectId))
@@ -181,7 +186,7 @@ export async function amortizationSchedule(query: URLSearchParams): Promise<any>
 
   const now = new Date();
   const schedules = projects.flatMap((project) => {
-    const amortMonthsProj = project.amortizationMonths ?? 36;
+    const amortMonthsProj = project.amortizationMonths ?? ec.defaultAmortLife;
     const tickets = (ticketsByProject.get(project.id) ?? []).filter((t) => t.amortizationMonths > 0 && t.resolutionDate);
     const monthCharges = new Map<string, number>();
     let costBasis = 0, monthlySteadyRate = 0, maxAmortMonths = 0;
@@ -299,7 +304,7 @@ export async function periodComparison(query: URLSearchParams): Promise<any> {
   const bStart = query.get("periodBStart"), bEnd = query.get("periodBEnd");
   if (!aStart || !aEnd || !bStart || !bEnd) throw new Error("All 4 period params required");
 
-  const [qualifying, allTickets, projects, developers, audits, periods, journals, imports, entries, overrides] = await Promise.all([
+  const [qualifying, allTickets, projects, developers, audits, periods, journals, imports, entries, overrides, ec] = await Promise.all([
     getQualifyingPeriodLabels(),
     listAll(client.models.JiraTicket),
     listAll(client.models.Project),
@@ -310,11 +315,18 @@ export async function periodComparison(query: URLSearchParams): Promise<any> {
     listAll(client.models.PayrollImport),
     listAll(client.models.PayrollEntry),
     listAll(client.models.AmortizationOverride),
+    loadEngineConfig(),
   ]);
   const projById = new Map(projects.map((p) => [p.id, p]));
   const devById = new Map(developers.map((d) => [d.id, d]));
+  // Labor cost only (cap + expense allocations) — amortization audit rows are
+  // history charges, not allocated cost, and inflated every per-ticket figure.
+  const laborJEIds = new Set(journals.filter((j) => j.entryType !== "AMORTIZATION").map((j) => j.id));
   const auditSumByTicket = new Map<string, number>();
-  for (const a of audits) auditSumByTicket.set(a.jiraTicketId, (auditSumByTicket.get(a.jiraTicketId) ?? 0) + (a.allocatedAmount ?? 0));
+  for (const a of audits) {
+    if (!laborJEIds.has(a.journalEntryId)) continue;
+    auditSumByTicket.set(a.jiraTicketId, (auditSumByTicket.get(a.jiraTicketId) ?? 0) + (a.allocatedAmount ?? 0));
+  }
   const entriesByImport = new Map<string, any[]>();
   for (const e of entries) { const arr = entriesByImport.get(e.payrollImportId) ?? []; arr.push(e); entriesByImport.set(e.payrollImportId, arr); }
   const jeByPeriod = new Map<string, any[]>();
@@ -345,7 +357,9 @@ export async function periodComparison(query: URLSearchParams): Promise<any> {
     const featureSP = storyT.reduce((s, t) => s + (t.storyPoints || 0), 0);
     const bugCost = bugT.reduce((s, t) => s + t._cost, 0);
     const taskCost = taskT.reduce((s, t) => s + t._cost, 0);
-    const capSP = tickets.filter((t) => t.project?.isCapitalizable).reduce((s, t) => s + (t.storyPoints || 0), 0);
+    // Engine classification (rules + status + ASU gates) — not a bare
+    // isCapitalizable flag, which counted bugs on capitalizable projects.
+    const capSP = tickets.filter((t) => classifyTicketFull(ec, t, t.project ?? null) === "CAPITALIZE").reduce((s, t) => s + (t.storyPoints || 0), 0);
     const capRatio = totalSP > 0 ? Math.round((capSP / totalSP) * 100) : 0;
     const bugRatio = totalSP > 0 ? Math.round((bugSP / totalSP) * 100) : 0;
     const cycleTimes = tickets.filter((t) => t.resolutionDate).map((t) => (new Date(t.resolutionDate!).getTime() - new Date((jsonField(t.customFields) as any)?.Created ?? t.createdAt).getTime()) / 86400000).filter((d) => d >= 0);
@@ -361,7 +375,13 @@ export async function periodComparison(query: URLSearchParams): Promise<any> {
     }
     const projectBreakdown = Object.values(projectMap).sort((a: any, b: any) => b.totalCost - a.totalCost);
 
-    const myPairs = importPeriodLabels.map((label) => { const d = new Date(label + " 1"); return `${d.getMonth() + 1}-${d.getFullYear()}`; });
+    // parsePeriodLabel, not new Date("January 2026 1") — that string is
+    // engine-dependent and returns Invalid Date on Safari/Firefox, silently
+    // zeroing the JE totals in the comparison.
+    const myPairs = importPeriodLabels
+      .map((label) => parsePeriodLabel(label))
+      .filter((p): p is { year: number; month: number } => !!p)
+      .map((p) => `${p.month}-${p.year}`);
     const myPeriodIds = periods.filter((ap) => myPairs.includes(`${ap.month}-${ap.year}`)).map((ap) => ap.id);
     let totalCapitalized = 0, totalExpensed = 0, totalAmortized = 0;
     for (const pid of myPeriodIds) for (const je of jeByPeriod.get(pid) ?? []) {
@@ -375,7 +395,7 @@ export async function periodComparison(query: URLSearchParams): Promise<any> {
     for (const pi of periodImports) {
       const piEntries = entriesByImport.get(pi.id) ?? [];
       const gross = piEntries.reduce((s, e) => s + e.grossSalary, 0);
-      totalPayroll += gross * (1 + (pi.fringeBenefitRate ?? 0));
+      totalPayroll += gross * (1 + (pi.fringeBenefitRate ?? ec.fringeRate));
       headcount = Math.max(headcount, piEntries.length);
     }
     payrollLabel = periodImports[0]?.label ?? null;

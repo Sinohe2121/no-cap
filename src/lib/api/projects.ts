@@ -3,7 +3,7 @@
  * /api/projects[...] — ported from src/app/api/projects/*. Prisma groupBy
  * aggregations reproduced as in-memory grouping over the Amplify Data client.
  */
-import { client, listAll, configValue, isTicketActiveInPeriod, getQualifyingPeriodLabels, computeLoadedCost } from "./_shared";
+import { client, listAll, configValue, isTicketActiveInPeriod, getQualifyingPeriodLabels, computeLoadedCost, loadEngineConfig, classifyTicketFull } from "./_shared";
 import { ENTRY_TYPES } from "@/lib/constants";
 
 const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -110,11 +110,8 @@ export async function costByType(query: URLSearchParams): Promise<any> {
   const startParam = query.get("start") || query.get("startDate");
   const endParam = query.get("end") || query.get("endDate");
 
-  const [fringeRaw, meetingRaw, bugRaw, otherRaw, developers, allImports, allEntries, allTickets, projects, qualifying] = await Promise.all([
-    configValue("FRINGE_BENEFIT_RATE"),
-    configValue("MEETING_TIME_RATE"),
-    configValue("BUG_SP_FALLBACK"),
-    configValue("OTHER_SP_FALLBACK"),
+  const [ec, developers, allImports, allEntries, allTickets, projects, qualifying] = await Promise.all([
+    loadEngineConfig(),
     listAll(client.models.Developer, { filter: { isActive: { eq: true } } }),
     listAll(client.models.PayrollImport),
     listAll(client.models.PayrollEntry),
@@ -134,15 +131,13 @@ export async function costByType(query: URLSearchParams): Promise<any> {
     .filter((p) => qualifying.has(p.label))
     .sort((a, b) => new Date(b.payDate).getTime() - new Date(a.payDate).getTime());
 
-  const globalFringeRate = fringeRaw ? parseFloat(fringeRaw) : 0.25;
-  const globalMeetingRate = meetingRaw ? parseFloat(meetingRaw) : 0;
-  const bugSpFallback = parseFloat(bugRaw ?? "1") || 1;
-  const otherSpFallback = parseFloat(otherRaw ?? "1") || 1;
-  const appliedSP = (t: any) => (t.storyPoints > 0 ? t.storyPoints : t.issueType?.toUpperCase() === "BUG" ? bugSpFallback : otherSpFallback);
+  const globalFringeRate = ec.fringeRate;
+  const globalMeetingRate = ec.meetingRate;
+  const appliedSP = (t: any) => (t.storyPoints > 0 ? t.storyPoints : t.issueType?.toUpperCase() === "BUG" ? ec.bugSpFallback : ec.otherSpFallback);
   const asActive = (t: any) => ({ importPeriod: t.importPeriod ?? null, resolutionDate: t.resolutionDate ? new Date(t.resolutionDate) : null });
 
   const devMap = new Map(developers.map((d) => [d.id, d]));
-  const capitalizable = new Set(projects.filter((p) => p.isCapitalizable).map((p) => p.id));
+  const projByIdForClass = new Map(projects.map((p) => [p.id, p]));
 
   const latestSalaryByDev: Record<string, number> = {};
   if (payrollImports.length > 0) for (const e of payrollImports[0].entries) latestSalaryByDev[e.developerId] = e.grossSalary;
@@ -187,7 +182,7 @@ export async function costByType(query: URLSearchParams): Promise<any> {
       if (!dev) continue;
       const salary = salaryLookup[devId] || latestSalaryByDev[devId] || 0;
       if (salary <= 0) continue;
-      const netCost = computeLoadedCost(salary, dev.fringeBenefitRate || globalFringeRate, dev.stockCompAllocation ?? 0) * (1 - globalMeetingRate);
+      const netCost = computeLoadedCost(salary, dev.fringeBenefitRate ?? globalFringeRate, dev.stockCompAllocation ?? 0) * (1 - globalMeetingRate);
       if (netCost <= 0) continue;
       const totalPoints = devTickets.reduce((s, t) => s + appliedSP(t), 0);
       if (totalPoints <= 0) continue;
@@ -197,7 +192,9 @@ export async function costByType(query: URLSearchParams): Promise<any> {
       for (const t of devTickets) {
         const sp = appliedSP(t);
         typePoints[normalizeIssueType(t.issueType)] = (typePoints[normalizeIssueType(t.issueType)] || 0) + sp;
-        if (t.issueType?.toUpperCase() === "STORY" && t.projectId && capitalizable.has(t.projectId)) capexPoints += sp;
+        // Engine classification — the bare "STORY + capitalizable" check
+        // counted PLANNING-project stories as Capex.
+        if (t.projectId && classifyTicketFull(ec, t, projByIdForClass.get(t.projectId) ?? null) === "CAPITALIZE") capexPoints += sp;
       }
       for (const [type, points] of Object.entries(typePoints)) monthlyByType[monthKey][type] = (monthlyByType[monthKey][type] || 0) + (points / totalPoints) * netCost;
       monthlyByType[monthKey].Capex += (capexPoints / totalPoints) * netCost;

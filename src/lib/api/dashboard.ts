@@ -6,11 +6,12 @@
 import {
   client,
   listAll,
-  configValue,
   isTicketActiveInPeriod,
-  loadCapitalizableStatuses,
   getQualifyingPeriodLabels,
   computeLoadedCost,
+  loadEngineConfig,
+  classifyTicketFull,
+  makeAppliedSP,
 } from "./_shared";
 
 const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -24,29 +25,21 @@ export async function dashboardHandler(query: URLSearchParams): Promise<any> {
 
   const [
     projects,
-    fringeRaw,
-    meetingRaw,
-    bugSpRaw,
-    otherSpRaw,
+    ec,
     developers,
     allImports,
     allEntries,
     allTickets,
     accountingPeriods,
-    capitalizableStatuses,
     qualifyingPeriods,
   ] = await Promise.all([
     listAll(client.models.Project),
-    configValue("FRINGE_BENEFIT_RATE"),
-    configValue("MEETING_TIME_RATE"),
-    configValue("BUG_SP_FALLBACK"),
-    configValue("OTHER_SP_FALLBACK"),
+    loadEngineConfig(),
     listAll(client.models.Developer, { filter: { isActive: { eq: true } } }),
     listAll(client.models.PayrollImport),
     listAll(client.models.PayrollEntry),
     listAll(client.models.JiraTicket),
     listAll(client.models.AccountingPeriod),
-    loadCapitalizableStatuses(),
     getQualifyingPeriodLabels(),
   ]);
 
@@ -62,13 +55,12 @@ export async function dashboardHandler(query: URLSearchParams): Promise<any> {
     .sort((a, b) => new Date(a.payDate).getTime() - new Date(b.payDate).getTime());
   const payrollImports = importsSorted.filter((p) => qualifyingPeriods.has(p.label));
 
-  const globalFringeRate = fringeRaw ? parseFloat(fringeRaw) : 0.25;
-  const globalMeetingRate = meetingRaw ? parseFloat(meetingRaw) : 0;
-  const eligibleStatusSet = new Set(capitalizableStatuses.map((s) => s.toUpperCase()));
-  const bugSpFallback = parseFloat(bugSpRaw ?? "1") || 1;
-  const otherSpFallback = parseFloat(otherSpRaw ?? "1") || 1;
-  const appliedSP = (t: { storyPoints: number; issueType: string }) =>
-    t.storyPoints > 0 ? t.storyPoints : t.issueType === "BUG" ? bugSpFallback : otherSpFallback;
+  // Engine-identical config + classification (rules, status gate, ASU gates,
+  // SP fallbacks) — the dashboard previously hardcoded "STORY on capitalizable
+  // project" and drifted from posted entries whenever rules were customized.
+  const globalFringeRate = ec.fringeRate;
+  const globalMeetingRate = ec.meetingRate;
+  const appliedSP = makeAppliedSP(ec);
 
   const asActive = (t: any) => ({
     importPeriod: t.importPeriod ?? null,
@@ -127,9 +119,9 @@ export async function dashboardHandler(query: URLSearchParams): Promise<any> {
   let totalOpexYtd = 0;
   let totalBugCostYtd = 0;
 
-  const projectMap: Record<string, { isCapitalizable: boolean; status: string }> = {};
+  const projectMap: Record<string, any> = {};
   for (const p of projects) {
-    projectMap[p.id] = { isCapitalizable: !!p.isCapitalizable, status: p.status };
+    projectMap[p.id] = p;
     projectItdCost[p.id] = 0;
   }
 
@@ -141,36 +133,58 @@ export async function dashboardHandler(query: URLSearchParams): Promise<any> {
     const isInPeriod = monthEnd >= periodStart && monthStart <= periodEnd;
     if (!monthlyData[monthKey]) monthlyData[monthKey] = { capex: 0, opex: 0 };
 
+    // Sum (not overwrite) per developer, mirroring the engine; SBC prefers the
+    // imported per-entry amounts and falls back to the developer allocation.
     const salaryByDev: Record<string, number> = {};
-    for (const entry of imp.entries) salaryByDev[entry.developerId] = entry.grossSalary;
+    const sbcByDev: Record<string, number> = {};
+    for (const entry of imp.entries) {
+      salaryByDev[entry.developerId] = (salaryByDev[entry.developerId] || 0) + entry.grossSalary;
+      sbcByDev[entry.developerId] = (sbcByDev[entry.developerId] || 0) + (entry.sbcAmount || 0);
+    }
 
     for (const dev of developers) {
-      const salary = salaryByDev[dev.id] || 0;
-      const fringeRate = dev.fringeBenefitRate || globalFringeRate;
-      const grossCost = computeLoadedCost(salary, fringeRate, dev.stockCompAllocation ?? 0);
+      // Engine parity: payroll first, monthlySalary fallback, ?? (not ||) so an
+      // explicit 0% developer fringe rate is honored.
+      const salary = salaryByDev[dev.id] ?? dev.monthlySalary ?? 0;
+      const fringeRate = dev.fringeBenefitRate ?? globalFringeRate;
+      const sbc = (sbcByDev[dev.id] || 0) > 0 ? sbcByDev[dev.id] : (dev.stockCompAllocation ?? 0);
+      const grossCost = computeLoadedCost(salary, fringeRate, sbc);
       const totalCost = grossCost * (1 - globalMeetingRate);
       if (totalCost <= 0) continue;
 
       const devTickets = (ticketsByDev.get(dev.id) || []).filter((t) => isTicketActiveInPeriod(asActive(t), imp.label));
       const totalPoints = devTickets.reduce((s, t) => s + appliedSP(t), 0);
-      if (totalPoints <= 0) continue;
+      if (totalPoints <= 0) {
+        // The engine expenses a zero-ticket developer's full net cost as
+        // Unallocated Labor — skipping them understated totalExpensed.
+        monthlyData[monthKey].opex += totalCost;
+        if (isInPeriod) totalOpexYtd += totalCost;
+        continue;
+      }
 
-      const projPoints: Record<string, { points: number; isCapex: boolean; isBug: boolean }> = {};
+      const projPoints: Record<string, { points: number; bugPoints: number; isCapex: boolean }> = {};
+      let unallocatedPoints = 0;
+      let unallocatedBugPoints = 0;
       for (const t of devTickets) {
-        if (!t.projectId) continue;
-        const pm = projectMap[t.projectId];
-        const isCapex = pm
-          ? pm.isCapitalizable && t.issueType === "STORY" && eligibleStatusSet.has((pm.status || "").toUpperCase())
-          : false;
-        const isBug = t.issueType === "BUG";
+        const isBug = (t.issueType || "").toUpperCase() === "BUG";
+        if (!t.projectId || !projectMap[t.projectId]) {
+          // Engine parity: project-less tickets are expensed as Unallocated
+          // Labor — dropping them made that share of cost vanish entirely.
+          unallocatedPoints += appliedSP(t);
+          if (isBug) unallocatedBugPoints += appliedSP(t);
+          continue;
+        }
+        const isCapex = classifyTicketFull(ec, t, projectMap[t.projectId]) === "CAPITALIZE";
         const key = `${t.projectId}::${isCapex ? "cap" : "exp"}`;
-        if (!projPoints[key]) projPoints[key] = { points: 0, isCapex, isBug };
+        if (!projPoints[key]) projPoints[key] = { points: 0, bugPoints: 0, isCapex };
         projPoints[key].points += appliedSP(t);
+        if (!isCapex && isBug) projPoints[key].bugPoints += appliedSP(t);
       }
 
       for (const [compositeKey, info] of Object.entries(projPoints)) {
         const projId = compositeKey.split("::")[0];
         const amount = (info.points / totalPoints) * totalCost;
+        const bugAmount = (info.bugPoints / totalPoints) * totalCost;
         if (info.isCapex) {
           projectItdCost[projId] = (projectItdCost[projId] || 0) + amount;
           monthlyData[monthKey].capex += amount;
@@ -180,7 +194,15 @@ export async function dashboardHandler(query: URLSearchParams): Promise<any> {
         if (isInPeriod && info.isCapex) totalCapexYtd += amount;
         else if (isInPeriod && !info.isCapex) {
           totalOpexYtd += amount;
-          if (info.isBug) totalBugCostYtd += amount;
+          totalBugCostYtd += bugAmount;
+        }
+      }
+      if (unallocatedPoints > 0) {
+        const amount = (unallocatedPoints / totalPoints) * totalCost;
+        monthlyData[monthKey].opex += amount;
+        if (isInPeriod) {
+          totalOpexYtd += amount;
+          totalBugCostYtd += (unallocatedBugPoints / totalPoints) * totalCost;
         }
       }
     }
@@ -253,6 +275,14 @@ export async function dashboardHandler(query: URLSearchParams): Promise<any> {
     runAmort += proj.startingAmortization ?? 0;
   }
   for (const key of sortedMonths.slice(0, -12)) runCap += monthlyData[key].capex;
+  // Pre-window amortization must roll into the baseline too — adding only
+  // pre-window capex overstated netAsset for any history beyond 12 months.
+  const firstChartMonth = chartMonths[0];
+  if (firstChartMonth) {
+    for (const [key, amt] of Object.entries(allAmortByMonth)) {
+      if (key < firstChartMonth) runAmort += amt;
+    }
+  }
   const assetChartData = chartMonths.map((key) => {
     const [yearStr, monthStr] = key.split("-");
     const d = monthlyData[key];

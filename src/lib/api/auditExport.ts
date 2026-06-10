@@ -6,7 +6,7 @@
  * adapter's __csv raw-response path). Verify the CSV output against the original
  * once real data exists.
  */
-import { client, listAll, configValue, loadClassificationRules, classifyTicket, calculateAmortization, calculateTicketAmortization, MONTH_NAMES, formatPeriodLabel, isTicketActiveInPeriod } from "./_shared";
+import { client, listAll, loadEngineConfig, classifyTicketFull, calculateAmortization, calculateTicketAmortization, MONTH_NAMES, formatPeriodLabel, isTicketActiveInPeriod } from "./_shared";
 
 const esc = (val: any): string => {
   if (val === null || val === undefined) return "";
@@ -31,22 +31,20 @@ export async function auditExport(query: URLSearchParams): Promise<any> {
   const asOfDate = new Date(year, month - 1, 15);
   const monthLabel = formatPeriodLabel(month, year);
 
-  const [periods, allJournals, allProjectsRaw, allAudits, allTickets, allImports, allEntries, allDevelopers, allOverrides,
-    fringeRaw, standardRaw, meetingRaw, bugRaw, otherRaw, rules] = await Promise.all([
+  const [periods, allJournals, allProjectsRaw, allAudits, allTickets, allImports, allEntries, allDevelopers, allOverrides, ec] = await Promise.all([
     listAll(client.models.AccountingPeriod), listAll(client.models.JournalEntry), listAll(client.models.Project),
     listAll(client.models.AuditTrail), listAll(client.models.JiraTicket), listAll(client.models.PayrollImport),
     listAll(client.models.PayrollEntry), listAll(client.models.Developer), listAll(client.models.AmortizationOverride),
-    configValue("FRINGE_BENEFIT_RATE"), configValue("ACCOUNTING_STANDARD"), configValue("MEETING_TIME_RATE"),
-    configValue("BUG_SP_FALLBACK"), configValue("OTHER_SP_FALLBACK"), loadClassificationRules(),
+    loadEngineConfig(),
   ]);
   const period = periods.find((p) => p.month === month && p.year === year);
   if (!period) return { __status: 404, error: "Period not found — generate journal entries first" };
 
-  const fringeRate = fringeRaw ? parseFloat(fringeRaw) : 0.25;
-  const accountingStandard = standardRaw || "ASC_350_40";
-  const meetingTimeRate = meetingRaw ? parseFloat(meetingRaw) : 0;
-  const bugSpFallback = parseFloat(bugRaw ?? "1") || 1;
-  const otherSpFallback = parseFloat(otherRaw ?? "1") || 1;
+  const fringeRate = ec.fringeRate;
+  const accountingStandard = ec.accountingStandard;
+  const meetingTimeRate = ec.meetingRate;
+  const bugSpFallback = ec.bugSpFallback;
+  const otherSpFallback = ec.otherSpFallback;
 
   const projById = new Map(allProjectsRaw.map((p) => [p.id, p]));
   const devById = new Map(allDevelopers.map((d) => [d.id, d]));
@@ -86,10 +84,11 @@ export async function auditExport(query: URLSearchParams): Promise<any> {
     .map((p) => ({ ...p, amortOverrides: (overridesByProject.get(p.id) ?? []).sort((a, b) => a.year - b.year || a.month - b.month) }))
     .sort((a, b) => String(a.name).localeCompare(String(b.name)));
 
+  // Booked assets amortize regardless of how TODAY's rules would classify them
+  // (mirrors the close engine) — no classification filter here.
   const amortTickets: any[] = allTickets
     .filter((t) => (t.allocatedAmount ?? 0) > 0 && t.resolutionDate && new Date(t.resolutionDate) < periodStart)
-    .map((t) => ({ ...t, project: t.projectId ? projById.get(t.projectId) ?? null : null }))
-    .filter((t) => classifyTicket(rules, t, t.project) === "CAPITALIZE");
+    .map((t) => ({ ...t, project: t.projectId ? projById.get(t.projectId) ?? null : null }));
 
   const lines: string[] = [];
   const exportedAt = new Date().toISOString();
@@ -146,7 +145,7 @@ export async function auditExport(query: URLSearchParams): Promise<any> {
   lines.push("");
   lines.push(`═══ CLASSIFICATION RULES SNAPSHOT (priority order, first match wins) ═══`);
   lines.push("Priority,Issue Type,Project Status,Capitalizable,Action");
-  for (const r of rules) lines.push([r.priority, r.issueType, r.projectStatus, r.projectCapitalizable === null ? "Any" : r.projectCapitalizable ? "Yes" : "No", r.action].join(","));
+  for (const r of ec.rules) lines.push([r.priority, r.issueType, r.projectStatus, r.projectCapitalizable === null ? "Any" : r.projectCapitalizable ? "Yes" : "No", r.action].join(","));
 
   // S5 — journal entries
   lines.push("");
@@ -224,22 +223,41 @@ export async function auditExport(query: URLSearchParams): Promise<any> {
   }
 
   // S9 — amortization detail
+  // "Period Charge" is the amount the close engine actually BOOKED for the
+  // ticket this period (its audit row under this period's AMORTIZATION
+  // entries) — the schedule columns are analytic context. The old version
+  // summed level monthlyAmortization (nonzero even for fully-amortized
+  // tickets, wrong in stub months) and excluded legacy entries, so its own
+  // tie-out flagged REVIEW on correct books.
+  const periodAmortJEs = journalEntries.filter((e: any) => e.entryType === "AMORTIZATION");
+  const bookedChargeByTicket = new Map<string, number>();
+  for (const e of periodAmortJEs) for (const at of e.auditTrails as any[]) {
+    bookedChargeByTicket.set(at.jiraTicketId, (bookedChargeByTicket.get(at.jiraTicketId) || 0) + (at.allocatedAmount ?? 0));
+  }
+  const legacyAmortInPeriod = periodAmortJEs
+    .filter((e: any) => String(e.description ?? "").includes("(legacy asset)"))
+    .reduce((s: number, e: any) => s + e.amount, 0);
   lines.push("");
   lines.push(`═══ AMORTIZATION DETAIL — ${monthLabel} ═══`);
-  lines.push("Project,Epic Key,Ticket ID,Issue Type,Cost Basis,Useful Life (mo),Months Elapsed,Monthly Charge,Accumulated,Net Book Value,Resolution Date");
+  lines.push("Project,Epic Key,Ticket ID,Issue Type,Cost Basis,Useful Life (mo),Months Elapsed,Period Charge,Accumulated (sched.),Net Book Value,Resolution Date");
   const projectAmortTotals = new Map<string, any>();
   for (const t of amortTickets) {
-    const a = calculateTicketAmortization(t.allocatedAmount, t.amortizationMonths ?? 36, new Date(t.resolutionDate), asOfDate);
+    const a = calculateTicketAmortization(t.allocatedAmount, t.amortizationMonths ?? ec.defaultAmortLife, new Date(t.resolutionDate), asOfDate);
+    const periodCharge = bookedChargeByTicket.get(t.id) || 0;
     const pid = t.projectId || "__noproj__";
     if (!projectAmortTotals.has(pid)) projectAmortTotals.set(pid, { name: t.project?.name ?? "—", epic: t.project?.epicKey ?? "", charge: 0, accumulated: 0, nbv: 0, basis: 0, tickets: 0 });
     const agg = projectAmortTotals.get(pid)!;
-    agg.charge += a.monthlyAmortization; agg.accumulated += a.totalAmortization; agg.nbv += a.nbv; agg.basis += t.allocatedAmount; agg.tickets += 1;
-    lines.push([esc(t.project?.name ?? "—"), t.project?.epicKey ?? "", t.ticketId, t.issueType, money(t.allocatedAmount), t.amortizationMonths ?? 36, a.monthsElapsed, money(a.monthlyAmortization), money(a.totalAmortization), money(a.nbv), isoDate(t.resolutionDate)].join(","));
+    agg.charge += periodCharge; agg.accumulated += a.totalAmortization; agg.nbv += a.nbv; agg.basis += t.allocatedAmount; agg.tickets += 1;
+    lines.push([esc(t.project?.name ?? "—"), t.project?.epicKey ?? "", t.ticketId, t.issueType, money(t.allocatedAmount), t.amortizationMonths ?? ec.defaultAmortLife, a.monthsElapsed, money(periodCharge), money(a.totalAmortization), money(a.nbv), isoDate(t.resolutionDate)].join(","));
   }
   let amortBasisGrand = 0, amortChargeGrand = 0, amortAccumGrand = 0, amortNbvGrand = 0;
   for (const [, agg] of projectAmortTotals) {
     amortBasisGrand += agg.basis; amortChargeGrand += agg.charge; amortAccumGrand += agg.accumulated; amortNbvGrand += agg.nbv;
     lines.push(pad([`SUBTOTAL — ${agg.name} (${agg.tickets} ticket${agg.tickets === 1 ? "" : "s"})`, agg.epic, "", "", money(agg.basis), "", "", money(agg.charge), money(agg.accumulated), money(agg.nbv), ""], 11));
+  }
+  if (legacyAmortInPeriod > 0) {
+    amortChargeGrand += legacyAmortInPeriod;
+    lines.push(pad(["SUBTOTAL — Legacy assets (project-level entries)", "", "", "", "", "", "", money(legacyAmortInPeriod), "", "", ""], 11));
   }
   lines.push(pad(["GRAND TOTAL — Amortization", "", "", "", money(amortBasisGrand), "", "", money(amortChargeGrand), money(amortAccumGrand), money(amortNbvGrand), ""], 11));
   const amortDelta = amortChargeGrand - totalAmortization;
@@ -308,7 +326,7 @@ export async function auditExport(query: URLSearchParams): Promise<any> {
     if (!ticketTypeAgg.has(type)) ticketTypeAgg.set(type, { count: 0, sp: 0, appliedSp: 0 });
     const agg = ticketTypeAgg.get(type)!;
     agg.count += 1; agg.sp += t.storyPoints || 0; agg.appliedSp += appliedSP(t);
-    const klass = classifyTicket(rules, t, t.project);
+    const klass = classifyTicketFull(ec, t, t.project);
     const rd = t.resolutionDate ? new Date(t.resolutionDate) : null;
     const isResolved = !!rd && rd >= periodStart && rd <= periodEndDate;
     lines.push([t.ticketId, t.epicKey, esc(t.project?.name || ""), t.project?.status || "", t.issueType, esc(t.summary), t.storyPoints, appliedSP(t), esc(t.assigneeId || ""), isResolved ? "RESOLVED IN PERIOD" : "OPEN", isoDate(t.resolutionDate), klass].join(","));
@@ -326,9 +344,9 @@ export async function auditExport(query: URLSearchParams): Promise<any> {
   lines.push("Project,Epic Key,Status,Capitalizable,Mgmt Auth,Probable to Complete,Launch Date,Useful Life (mo),Accumulated Cost,Starting Balance,Starting Amort,Monthly Charge,Total Amortization,Net Book Value,Months Elapsed");
   let pAccum = 0, pStartBal = 0, pStartAmort = 0, pMonthly = 0, pTotalAmort = 0, pNbv = 0;
   for (const p of projects) {
-    const a = calculateAmortization(p.accumulatedCost ?? 0, p.startingBalance ?? 0, p.startingAmortization ?? 0, p.amortizationMonths ?? 36, p.launchDate ? new Date(p.launchDate) : null, periodEndDate);
+    const a = calculateAmortization(p.accumulatedCost ?? 0, p.startingBalance ?? 0, p.startingAmortization ?? 0, p.amortizationMonths ?? ec.defaultAmortLife, p.launchDate ? new Date(p.launchDate) : null, periodEndDate);
     pAccum += p.accumulatedCost ?? 0; pStartBal += p.startingBalance ?? 0; pStartAmort += p.startingAmortization ?? 0; pMonthly += a.monthlyAmortization; pTotalAmort += a.totalAmortization; pNbv += a.netBookValue;
-    lines.push([esc(p.name), p.epicKey, p.status, p.isCapitalizable ? "Yes" : "No", p.mgmtAuthorized ? "Yes" : "No", p.probableToComplete ? "Yes" : "No", isoDate(p.launchDate), p.amortizationMonths ?? 36, money(p.accumulatedCost), money(p.startingBalance), money(p.startingAmortization), money(a.monthlyAmortization), money(a.totalAmortization), money(a.netBookValue), a.monthsElapsed].join(","));
+    lines.push([esc(p.name), p.epicKey, p.status, p.isCapitalizable ? "Yes" : "No", p.mgmtAuthorized ? "Yes" : "No", p.probableToComplete ? "Yes" : "No", isoDate(p.launchDate), p.amortizationMonths ?? ec.defaultAmortLife, money(p.accumulatedCost), money(p.startingBalance), money(p.startingAmortization), money(a.monthlyAmortization), money(a.totalAmortization), money(a.netBookValue), a.monthsElapsed].join(","));
   }
   lines.push(pad(["GRAND TOTAL", "", "", "", "", "", "", "", money(pAccum), money(pStartBal), money(pStartAmort), money(pMonthly), money(pTotalAmort), money(pNbv), ""], 15));
 

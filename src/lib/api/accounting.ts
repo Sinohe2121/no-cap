@@ -118,18 +118,37 @@ export async function getJournalEntry(id: string): Promise<any> {
     auditTrails: sortedAudits,
   };
 
-  if (entry.entryType === ENTRY_TYPES.AMORTIZATION && project?.launchDate && period) {
-    const amort = calculateAmortization(
-      project.accumulatedCost ?? 0, project.startingBalance ?? 0, project.startingAmortization ?? 0,
-      project.amortizationMonths ?? 36, new Date(project.launchDate), new Date(period.year, period.month - 1, 15),
-    );
-    enriched.amortizationDetails = {
-      totalCostBasis: (project.accumulatedCost ?? 0) + (project.startingBalance ?? 0),
-      accumulatedCost: project.accumulatedCost, startingBalance: project.startingBalance,
-      startingAmortization: project.startingAmortization, usefulLifeMonths: project.amortizationMonths,
-      monthlyRate: amort.monthlyAmortization, monthsElapsed: amort.monthsElapsed,
-      totalAmortization: amort.totalAmortization, netBookValue: amort.netBookValue, launchDate: project.launchDate,
-    };
+  if (entry.entryType === ENTRY_TYPES.AMORTIZATION && project) {
+    if (sortedAudits.length > 0) {
+      // Ticket-level entry: explain it with its OWN audit rows. Recomputing
+      // project-level amortization here produced numbers that didn't reconcile
+      // to the entry amount being annotated.
+      const ticketBasis = sortedAudits.reduce((s: number, at: any) => s + (at.jiraTicket?.allocatedAmount ?? 0), 0);
+      enriched.amortizationDetails = {
+        totalCostBasis: ticketBasis,
+        accumulatedCost: project.accumulatedCost, startingBalance: project.startingBalance,
+        startingAmortization: project.startingAmortization, usefulLifeMonths: project.amortizationMonths,
+        monthlyRate: entry.amount, monthsElapsed: null,
+        totalAmortization: null, netBookValue: null, launchDate: project.launchDate,
+        ticketLevel: true, ticketCount: sortedAudits.length,
+      };
+    } else if (project.launchDate && period) {
+      // Legacy project-level entry: the startingBalance layer only (matching
+      // the close engine) — including accumulatedCost double-counted the
+      // ticket layer and re-levelized the schedule.
+      const amort = calculateAmortization(
+        0, project.startingBalance ?? 0, project.startingAmortization ?? 0,
+        project.amortizationMonths ?? 36, new Date(project.launchDate), new Date(period.year, period.month - 1, 15),
+      );
+      enriched.amortizationDetails = {
+        totalCostBasis: project.startingBalance ?? 0,
+        accumulatedCost: project.accumulatedCost, startingBalance: project.startingBalance,
+        startingAmortization: project.startingAmortization, usefulLifeMonths: project.amortizationMonths,
+        monthlyRate: amort.monthlyAmortization, monthsElapsed: amort.monthsElapsed,
+        totalAmortization: amort.totalAmortization, netBookValue: amort.netBookValue, launchDate: project.launchDate,
+        ticketLevel: false,
+      };
+    }
   }
 
   if (["CAPITALIZATION", "EXPENSE", "EXPENSE_BUG", "EXPENSE_TASK"].includes(entry.entryType)) {

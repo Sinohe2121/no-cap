@@ -148,6 +148,76 @@ export async function loadClassificationRules(): Promise<CapRule[]> {
   return DEFAULT_RULES;
 }
 
+/**
+ * One-stop engine configuration — the SAME values the period-costs/period-close
+ * Lambdas read. Every frontend recomputation must use this instead of
+ * hardcoding defaults (0.25/0.28 fringe drift, 36-month lives, STORY-only
+ * rules) so previews tie to posted entries.
+ */
+export interface EngineConfig {
+  fringeRate: number;
+  meetingRate: number;
+  bugSpFallback: number;
+  otherSpFallback: number;
+  defaultAmortLife: number;
+  capThreshold: number;
+  accountingStandard: string;
+  rules: CapRule[];
+  capitalizableStatuses: string[];
+}
+
+export async function loadEngineConfig(): Promise<EngineConfig> {
+  const rows = await listAll(client.models.GlobalConfig);
+  const cfg: Record<string, string> = {};
+  for (const row of rows) cfg[row.key] = row.value;
+  const parseRules = (): CapRule[] => {
+    if (!cfg.classification_rules) return DEFAULT_RULES;
+    try {
+      const parsed = JSON.parse(cfg.classification_rules);
+      if (Array.isArray(parsed) && parsed.length > 0) return [...parsed].sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0));
+    } catch { /* fall through */ }
+    return DEFAULT_RULES;
+  };
+  const parseStatuses = (): string[] => {
+    const ALL = ["PLANNING", "DEV", "LIVE", "RETIRED"];
+    if (!cfg.CAPITALIZABLE_STATUSES) return ["DEV", "LIVE"];
+    try {
+      const parsed = JSON.parse(cfg.CAPITALIZABLE_STATUSES);
+      if (Array.isArray(parsed)) return parsed.map((s) => String(s).toUpperCase()).filter((s) => ALL.includes(s));
+    } catch { /* fall through */ }
+    return ["DEV", "LIVE"];
+  };
+  return {
+    fringeRate: cfg.FRINGE_BENEFIT_RATE ? parseFloat(cfg.FRINGE_BENEFIT_RATE) : 0.25,
+    meetingRate: cfg.MEETING_TIME_RATE ? parseFloat(cfg.MEETING_TIME_RATE) : 0,
+    bugSpFallback: parseFloat(cfg.BUG_SP_FALLBACK ?? "1") || 1,
+    otherSpFallback: parseFloat(cfg.OTHER_SP_FALLBACK ?? "1") || 1,
+    defaultAmortLife: parseInt(cfg.DEFAULT_AMORTIZATION_LIFE ?? "36", 10) || 36,
+    capThreshold: parseFloat(cfg.CAPITALIZATION_THRESHOLD ?? "0") || 0,
+    accountingStandard: cfg.ACCOUNTING_STANDARD || "ASC_350_40",
+    rules: parseRules(),
+    capitalizableStatuses: parseStatuses(),
+  };
+}
+
+/** Mirror of the engine's classifyTicketFull (rules + status gate + ASU
+ *  2025-06 gates) — what posted entries actually used. */
+export function classifyTicketFull(
+  ec: EngineConfig,
+  ticket: { issueType: string },
+  project: { status: string; isCapitalizable: boolean; mgmtAuthorized?: boolean | null; probableToComplete?: boolean | null } | null,
+): "CAPITALIZE" | "EXPENSE" {
+  let decision = classifyTicket(ec.rules, ticket, project, ec.capitalizableStatuses);
+  if (decision === "CAPITALIZE" && ec.accountingStandard === "ASU_2025_06" && project) {
+    if (!((project.mgmtAuthorized ?? false) === true) || !((project.probableToComplete ?? false) === true)) decision = "EXPENSE";
+  }
+  return decision;
+}
+
+/** Engine-identical applied story points (zero-point tickets get fallbacks). */
+export const makeAppliedSP = (ec: EngineConfig) => (t: { storyPoints: number; issueType: string }): number =>
+  t.storyPoints > 0 ? t.storyPoints : (t.issueType || "").toUpperCase() === "BUG" ? ec.bugSpFallback : ec.otherSpFallback;
+
 export function classifyTicket(rules: CapRule[], ticket: { issueType: string }, project: { status: string; isCapitalizable: boolean } | null, capitalizableStatuses?: readonly string[]): "CAPITALIZE" | "EXPENSE" {
   if (!project) return "EXPENSE";
   const ticketType = (ticket.issueType || "").toUpperCase();

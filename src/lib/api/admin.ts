@@ -59,7 +59,10 @@ async function loadRoles(): Promise<any[]> {
  * Matrix card; seeded at the engine default (0) so it's editable in the UI.
  */
 const SEED_CONFIGS = [
-  { key: "FRINGE_BENEFIT_RATE", value: "0.28", label: "Fringe Benefit Rate (multiplier on salary)" },
+  // Seed value MUST match the engine's code default (0.25) — seeding 0.28 here
+  // silently shifted every loaded-cost figure by 3 points the first time
+  // anyone opened the Admin page.
+  { key: "FRINGE_BENEFIT_RATE", value: "0.25", label: "Fringe Benefit Rate (multiplier on salary)" },
   { key: "DEFAULT_AMORTIZATION_LIFE", value: "36", label: "Default Amortization Life (months)" },
   { key: "CAPITALIZATION_THRESHOLD", value: "0", label: "Capitalization Threshold Override ($)" },
   { key: "ACCOUNTING_STANDARD", value: "ASC_350_40", label: "Active Accounting Standard" },

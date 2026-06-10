@@ -2,7 +2,7 @@
 /**
  * /api/wizard/period-projects — ported from src/app/api/wizard/period-projects.
  */
-import { client, listAll, isTicketActiveInPeriod, classifyTicket, loadClassificationRules, formatPeriodLabel } from "./_shared";
+import { client, listAll, isTicketActiveInPeriod, classifyTicketFull, loadEngineConfig, formatPeriodLabel } from "./_shared";
 
 export async function periodProjects(query: URLSearchParams): Promise<any> {
   const month = parseInt(query.get("month") || "0", 10);
@@ -11,11 +11,11 @@ export async function periodProjects(query: URLSearchParams): Promise<any> {
   const periodStart = new Date(year, month - 1, 1);
   const periodEnd = new Date(year, month, 0, 23, 59, 59);
 
-  const [imports, tickets, projects, rules] = await Promise.all([
+  const [imports, tickets, projects, ec] = await Promise.all([
     listAll(client.models.PayrollImport),
     listAll(client.models.JiraTicket),
     listAll(client.models.Project),
-    loadClassificationRules(),
+    loadEngineConfig(),
   ]);
   const projById = new Map(projects.map((p) => [p.id, p]));
   const periodImports = imports.filter((i) => { const d = new Date(i.payDate); return d >= periodStart && d <= periodEnd; });
@@ -41,7 +41,9 @@ export async function periodProjects(query: URLSearchParams): Promise<any> {
     else if (type === "EPIC") agg.counts.epic += 1;
     else if (type === "SUBTASK") agg.counts.subtask += 1;
     else agg.counts.other += 1;
-    if (classifyTicket(rules, t, t.project) === "CAPITALIZE") agg.preview.capitalize += 1;
+    // Full engine classification (status gate + ASU gates) so the wizard's
+    // CAPITALIZE/EXPENSE preview counts match what close will actually book.
+    if (classifyTicketFull(ec, t, t.project) === "CAPITALIZE") agg.preview.capitalize += 1;
     else agg.preview.expense += 1;
   }
   return Array.from(byProject.values()).sort((a, b) => b.counts.total - a.counts.total);

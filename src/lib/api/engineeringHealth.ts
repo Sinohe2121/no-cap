@@ -49,7 +49,7 @@ export async function engineeringHealth(query: URLSearchParams): Promise<any> {
     for (const entry of entriesByImport.get(imp.id) ?? []) {
       const dev = devById.get(entry.developerId);
       if (!dev) continue;
-      const net = computeLoadedCost(entry.grossSalary, dev.fringeBenefitRate || globalFringeRate, dev.stockCompAllocation ?? 0) * (1 - globalMeetingRate);
+      const net = computeLoadedCost(entry.grossSalary, dev.fringeBenefitRate ?? globalFringeRate, dev.stockCompAllocation ?? 0) * (1 - globalMeetingRate);
       devPeriodCost[entry.developerId] = (devPeriodCost[entry.developerId] || 0) + net;
     }
   }

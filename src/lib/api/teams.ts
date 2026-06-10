@@ -3,30 +3,34 @@
  * /api/teams — ported from src/app/api/teams/route.ts. Groups developers by
  * primary project and computes per-team SP/cost/cap-ratio metrics.
  */
-import { client, listAll, configValue , jsonField } from "./_shared";
+import { client, listAll, jsonField, loadEngineConfig, makeAppliedSP, classifyTicketFull } from "./_shared";
 
 export async function teamView(query: URLSearchParams): Promise<any> {
   const startParam = query.get("start");
   const endParam = query.get("end");
 
-  const [developers, tickets, projects, audits, imports, entries, bugRaw, otherRaw] = await Promise.all([
+  const [developers, tickets, projects, audits, journals, imports, entries, ec] = await Promise.all([
     listAll(client.models.Developer, { filter: { isActive: { eq: true } } }),
     listAll(client.models.JiraTicket),
     listAll(client.models.Project),
     listAll(client.models.AuditTrail),
+    listAll(client.models.JournalEntry),
     listAll(client.models.PayrollImport),
     listAll(client.models.PayrollEntry),
-    configValue("BUG_SP_FALLBACK"),
-    configValue("OTHER_SP_FALLBACK"),
+    loadEngineConfig(),
   ]);
 
-  const bugSpFallback = parseFloat(bugRaw ?? "1") || 1;
-  const otherSpFallback = parseFloat(otherRaw ?? "1") || 1;
-  const appliedSP = (t: any) => (t.storyPoints > 0 ? t.storyPoints : t.issueType === "BUG" ? bugSpFallback : otherSpFallback);
+  const appliedSP = makeAppliedSP(ec);
 
   const projById = new Map(projects.map((p) => [p.id, p]));
+  // Cost = labor allocated to the ticket (CAPITALIZATION + EXPENSE rows), NOT
+  // amortization charges — including those inflated team cost every month.
+  const laborJEIds = new Set(journals.filter((j) => j.entryType !== "AMORTIZATION").map((j) => j.id));
   const auditSumByTicket = new Map<string, number>();
-  for (const a of audits) auditSumByTicket.set(a.jiraTicketId, (auditSumByTicket.get(a.jiraTicketId) ?? 0) + (a.allocatedAmount ?? 0));
+  for (const a of audits) {
+    if (!laborJEIds.has(a.journalEntryId)) continue;
+    auditSumByTicket.set(a.jiraTicketId, (auditSumByTicket.get(a.jiraTicketId) ?? 0) + (a.allocatedAmount ?? 0));
+  }
 
   const ticketsByDev = new Map<string, any[]>();
   for (const t of tickets) {
@@ -77,8 +81,10 @@ export async function teamView(query: URLSearchParams): Promise<any> {
     };
     const devJiraSP = periodTickets.reduce((s, t) => s + (t.storyPoints || 0), 0);
     const devAppliedSP = periodTickets.reduce((s, t) => s + appliedSP(t), 0);
-    const devBugSP = periodTickets.filter((t) => t.issueType === "Bug" || t.issueType === "BUG").reduce((s, t) => s + appliedSP(t), 0);
-    const devCapSP = periodTickets.filter((t) => t.issueType === "STORY" && t.project?.isCapitalizable).reduce((s, t) => s + appliedSP(t), 0);
+    const devBugSP = periodTickets.filter((t) => (t.issueType || "").toUpperCase() === "BUG").reduce((s, t) => s + appliedSP(t), 0);
+    // Same classification the books use (rules + status + ASU gates), not a
+    // hardcoded STORY check.
+    const devCapSP = periodTickets.filter((t) => classifyTicketFull(ec, t, t.project ?? null) === "CAPITALIZE").reduce((s, t) => s + appliedSP(t), 0);
     const devCost = periodTickets.reduce((s, t) => s + (t._trailCost || 0), 0);
     teamMap[primary.id].members.push({
       id: dev.id, name: dev.name, jiraSP: devJiraSP, appliedSP: devAppliedSP, ticketCount: periodTickets.length,
