@@ -351,6 +351,35 @@ const routes: Route[] = [
     },
   },
   { method: "POST", re: /^\/api\/integrations\/jira\/sync-users$/, handler: async () => jiraProxy("sync-users") },
+  // Period import: preview (query Jira, bucket tickets — no writes) then import
+  // (persist selected tickets + snapshot costs). Both delegate to jira-proxy.
+  // The Lambda signals a user-facing failure with { __error, __status }; convert
+  // that to a non-200 JSON body { error } so the page's `if (!res.ok)` triggers.
+  {
+    method: "POST",
+    re: /^\/api\/integrations\/jira\/preview$/,
+    handler: async ({ body }) => {
+      const r = await jiraProxy("preview", {
+        startDate: body?.startDate, endDate: body?.endDate,
+        rosterOnly: body?.rosterOnly, year: body?.year, month: body?.month,
+      });
+      if (r && r.__error) return { __status: r.__status || 500, error: r.__error };
+      if (r && r.ok === false) return { __status: 500, error: r.error || r.message || "Jira preview failed" };
+      return r;
+    },
+  },
+  {
+    method: "POST",
+    re: /^\/api\/integrations\/jira\/import$/,
+    handler: async ({ body }) => {
+      const r = await jiraProxy("import", {
+        tickets: body?.tickets, importPeriod: body?.importPeriod, columnFilters: body?.columnFilters,
+      });
+      if (r && r.__error) return { __status: r.__status || 500, error: r.__error };
+      if (r && r.ok === false) return { __status: 500, error: r.error || r.message || "Jira import failed" };
+      return r;
+    },
+  },
 
   // ── GitHub integration (events/repos data; sync → github-sync Lambda) ──
   { method: "GET", re: /^\/api\/integrations\/github\/events$/, handler: async ({ query }) => githubEvents(query) },

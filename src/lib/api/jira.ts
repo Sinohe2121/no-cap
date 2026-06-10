@@ -104,10 +104,13 @@ export async function getJiraLastSync(): Promise<any> {
  * `message` is what Test Connection / Load Fields read; `error` is what Sync /
  * Sync-Users read.
  */
-export async function jiraProxy(action: "test" | "fields" | "sync" | "sync-users"): Promise<any> {
+export async function jiraProxy(
+  action: "test" | "fields" | "sync" | "sync-users" | "preview" | "import",
+  payload?: Record<string, any>,
+): Promise<any> {
   let res: any;
   try {
-    res = await client.mutations.jiraProxy({ action });
+    res = await client.mutations.jiraProxy(payload === undefined ? { action } : { action, payload });
   } catch (e: any) {
     const msg = e?.message || "Jira request failed (client error)";
     return { ok: false, message: msg, error: msg };

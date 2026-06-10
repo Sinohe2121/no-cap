@@ -377,7 +377,9 @@ const schema = a.schema({
   // from GlobalConfig at runtime. See functions/jira-proxy.
   jiraProxy: a
     .mutation()
-    .arguments({ action: a.string().required() })
+    // `payload` carries preview/import params (dates, roster flag, ticket rows,
+    // column filters) for the "preview"/"import" actions; unused by the others.
+    .arguments({ action: a.string().required(), payload: a.json() })
     .returns(a.json())
     .handler(a.handler.function(jiraProxy))
     .authorization((allow) => [allow.authenticated()]),

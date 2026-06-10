@@ -389,3 +389,514 @@ export async function syncUsers(client: any): Promise<any> {
   const unmatched = results.filter((r) => r.status === "not_found").length;
   return { matched, unmatched, total: results.length, results };
 }
+
+// ═══════════════════════════════════════════════════════════════════════════
+// Period-import: preview + import + per-ticket cost snapshot.
+// Faithful port of the source Next.js routes (src/app/api/integrations/jira/
+// {preview,import}/route.ts) and src/lib/ticketCostPersist.ts — Prisma reads/
+// writes translated to the Amplify Data client. These must run server-side in
+// this Lambda because they call the Atlassian REST API (preview) and do heavy
+// DB writes (import). See src/lib/periodTickets + periodLabel for the period
+// math reproduced below.
+// ═══════════════════════════════════════════════════════════════════════════
+
+const MONTH_NAMES = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+] as const;
+
+function formatPeriodLabel(month: number, year: number): string {
+  return `${MONTH_NAMES[month - 1]} ${year}`;
+}
+
+function parsePeriodLabel(label: string): { year: number; month: number } | null {
+  const m = label.match(/^(\w+)\s+(\d{4})$/);
+  if (!m) return null;
+  const idx = MONTH_NAMES.findIndex((x) => x === m[1]);
+  if (idx < 0) return null;
+  const year = parseInt(m[2], 10);
+  if (!Number.isFinite(year)) return null;
+  return { year, month: idx + 1 };
+}
+
+/** Chronological sort key for a period label ("March 2026" → 2026*12+2). */
+function labelKey(label: string | null): number | null {
+  if (!label) return null;
+  const p = parsePeriodLabel(label);
+  return p ? p.year * 12 + (p.month - 1) : null;
+}
+
+/** Every label from (targetYear − lookback) Jan through target month/year. */
+function periodLabelsThrough(targetYear: number, targetMonth: number, lookbackYears = 10): string[] {
+  const labels: string[] = [];
+  for (let y = targetYear - lookbackYears; y <= targetYear; y++) {
+    const monthCap = y === targetYear ? targetMonth : 12;
+    for (let m = 1; m <= monthCap; m++) labels.push(formatPeriodLabel(m, y));
+  }
+  return labels;
+}
+
+const computeLoadedCost = (salary: number, fringeRate: number, sbc: number): number =>
+  salary + salary * fringeRate + sbc;
+
+/** Build the base+custom Jira field list to request. */
+function buildPreviewFields(extraFields: { id: string; name: string }[]): string[] {
+  const baseFields = [
+    "summary", "issuetype", "assignee", "project",
+    "customfield_10014", "customfield_10016", "customfield_10028",
+    "resolutiondate", "created", "fixVersions", "parent",
+  ];
+  return Array.from(new Set([...baseFields, ...extraFields.map((f) => f.id)]));
+}
+
+/** Flatten a Jira custom-field value to a display string (matches source). */
+function customFieldValue(val: any): string | undefined {
+  if (val == null) return undefined;
+  if (typeof val === "object") {
+    if (Array.isArray(val)) {
+      return val
+        .map((v: any) => (typeof v === "object" ? v.displayName || v.name || v.value || JSON.stringify(v) : String(v)))
+        .join(", ");
+    }
+    return val.displayName || val.name || val.value || JSON.stringify(val);
+  }
+  return String(val);
+}
+
+interface PreviewParams {
+  startDate: string;
+  endDate: string;
+  rosterOnly?: boolean;
+  year?: number;
+  month?: number;
+}
+
+// ─── preview: query Jira for a period and bucket tickets (no writes) ─────────
+export async function previewImport(client: any, params: PreviewParams): Promise<any> {
+  const { startDate, endDate, rosterOnly, year, month } = params || ({} as PreviewParams);
+  if (!startDate || !endDate) return { __error: "Start Date and End Date are required", __status: 400 };
+
+  const start = new Date(startDate);
+  const end = new Date(endDate);
+  if (end < start) return { __error: "End Date must be after Start Date", __status: 400 };
+
+  const cfg = await loadConfig(client);
+  if (!cfg.jira_host || !cfg.jira_user_email || !cfg.jira_api_token) {
+    return { __error: "Jira is not configured. Please set credentials in the Integrations page.", __status: 400 };
+  }
+
+  const host = cfg.jira_host.replace(/\/$/, "");
+  const headers = { Authorization: `Basic ${basicAuth(cfg.jira_user_email, cfg.jira_api_token)}`, Accept: "application/json" };
+
+  // Developer lookup by email — the reliable assignee-matching key.
+  const developers = await listAll(client.models.Developer);
+  const devByEmail = new Map(developers.map((d: any) => [String(d.email).toLowerCase(), d]));
+  const projects = await listAll(client.models.Project);
+  const projMap = new Map(projects.map((p: any) => [String(p.epicKey).toUpperCase(), p]));
+
+  // Roster filter: developers with a loaded cost > $1 for the selected period.
+  let rosterEmails: Set<string> | null = null;
+  if (rosterOnly && year && month) {
+    const lastDay = new Date(year, month, 0).getDate();
+    const periodStart = new Date(`${year}-${String(month).padStart(2, "0")}-01T00:00:00`);
+    const periodEnd = new Date(`${year}-${String(month).padStart(2, "0")}-${lastDay}T23:59:59`);
+    const imports = (await listAll(client.models.PayrollImport)).filter((pi: any) => {
+      const d = new Date(pi.payDate);
+      return d >= periodStart && d <= periodEnd;
+    });
+    rosterEmails = new Set<string>();
+    for (const pi of imports) {
+      const entries = await listAll(client.models.PayrollEntry, { filter: { payrollImportId: { eq: pi.id } } });
+      for (const entry of entries) {
+        const dev = developers.find((d: any) => d.id === entry.developerId);
+        const loadedCost = computeLoadedCost(entry.grossSalary || 0, pi.fringeBenefitRate ?? 0, entry.sbcAmount || 0);
+        if (loadedCost > 1 && dev?.email) rosterEmails.add(String(dev.email).toLowerCase());
+      }
+    }
+  }
+
+  // JQL: the universe of tickets a developer worked on during the period —
+  // created before period end AND (still open OR resolved on/after period start).
+  const formatForJql = (d: Date) => d.toISOString().split("T")[0].replace(/-/g, "/");
+  const startJql = formatForJql(start);
+  const endAux = new Date(end);
+  endAux.setDate(endAux.getDate() + 1);
+  const endJql = formatForJql(endAux);
+  const jqlString = `created < "${endJql}" AND (resolution is EMPTY OR resolved >= "${startJql}") ORDER BY created DESC`;
+
+  const extraFields = parseExtraFields(cfg.jira_custom_fields);
+  const fields = buildPreviewFields(extraFields);
+
+  // Fetch all matching issues (paginated).
+  const allIssues: any[] = [];
+  const seenKeys = new Set<string>();
+  let nextPageToken: string | undefined = undefined;
+  let hasMore = true;
+  while (hasMore) {
+    const bodyPayload: any = { jql: jqlString, maxResults: 100, fields };
+    if (nextPageToken) bodyPayload.nextPageToken = nextPageToken;
+    const res = await fetch(`${host}/rest/api/3/search/jql`, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify(bodyPayload),
+    });
+    if (!res.ok) {
+      const errBody = await res.text();
+      console.error("Jira preview search failed:", res.status, errBody);
+      return { __error: "Jira search request failed. Check server logs for details.", __status: 500 };
+    }
+    const data = (await res.json()) as any;
+    for (const issue of data.issues || []) {
+      if (!seenKeys.has(issue.key)) { seenKeys.add(issue.key); allIssues.push(issue); }
+    }
+    nextPageToken = data.nextPageToken;
+    hasMore = !!nextPageToken;
+  }
+
+  // Existing-ticket lookup (DB is authoritative for first-seen importPeriod).
+  const allTickets = await listAll(client.models.JiraTicket);
+  const existingByKey = new Map<string, any>(allTickets.map((t: any) => [t.ticketId, t]));
+
+  const periodLabel = year && month ? formatPeriodLabel(month, year) : null;
+  const previousLabel = year && month
+    ? (month === 1 ? formatPeriodLabel(12, year - 1) : formatPeriodLabel(month - 1, year))
+    : null;
+  const currentKey = year && month ? year * 12 + (month - 1) : null;
+
+  // Does any chronologically earlier period exist in the system?
+  let priorPeriodExists = false;
+  if (currentKey !== null) {
+    for (const t of allTickets) {
+      const k = labelKey(t.importPeriod ?? null);
+      if (k !== null && k < currentKey) { priorPeriodExists = true; break; }
+    }
+  }
+
+  // Audit-A: tickets we expected as carry-forwards but Jira didn't return.
+  let missingCarryForwards: any[] = [];
+  if (previousLabel && priorPeriodExists && currentKey !== null && year && month) {
+    const priorLabels = new Set(periodLabelsThrough(year, month).filter((l) => {
+      const k = labelKey(l);
+      return k !== null && k < currentKey;
+    }));
+    const startOfCurrent = new Date(year, month - 1, 1);
+    const jiraKeySet = new Set(allIssues.map((i: any) => i.key));
+    missingCarryForwards = allTickets
+      .filter((t: any) => {
+        if (!priorLabels.has(t.importPeriod)) return false;
+        const resolved = t.resolutionDate ? new Date(t.resolutionDate) : null;
+        const stillOpen = !resolved || resolved >= startOfCurrent;
+        return stillOpen && !jiraKeySet.has(t.ticketId);
+      })
+      .map((t: any) => ({
+        ticketId: t.ticketId,
+        importPeriod: t.importPeriod,
+        resolutionDate: t.resolutionDate ?? null,
+        assigneeName: developers.find((d: any) => d.id === t.assigneeId)?.name ?? null,
+        summary: t.summary,
+        customFields: t.customFields ?? {},
+      }));
+  }
+
+  // Classify each Jira issue into new / carry-forward-matched / unexpected.
+  const newInPeriod: any[] = [];
+  const carryForwardMatched: any[] = [];
+  const carryForwardUnexpected: any[] = [];
+  const periodStartDate = year && month ? new Date(year, month - 1, 1) : null;
+
+  for (const issue of allIssues) {
+    const issueKey = issue.key;
+    const assignee = issue.fields.assignee;
+    const assigneeEmail = assignee?.emailAddress?.toLowerCase();
+    const dev = assigneeEmail ? devByEmail.get(assigneeEmail) : null;
+
+    if (rosterOnly && rosterEmails) {
+      if (!assigneeEmail || !rosterEmails.has(assigneeEmail)) continue;
+    }
+
+    const issueProjectKey = issueKey.split("-")[0];
+    const proj = projMap.get(issueProjectKey);
+    const jiraProjectName = issue.fields.project?.name || issueProjectKey;
+
+    let importable = true;
+    const reasons: string[] = [];
+    if (!dev) { importable = false; reasons.push("Assignee is not mapped to an active Developer"); }
+    if (!proj) reasons.push("No local project mapping (using Jira project name)");
+
+    const customFieldsObj: Record<string, string> = {};
+    for (const f of extraFields) {
+      const v = f.id === "issuekey" ? issue.key : customFieldValue(issue.fields[f.id]);
+      if (v !== undefined) customFieldsObj[f.name] = v;
+    }
+    for (const f of extraFields) {
+      if (f.name.toLowerCase() === "project" && !customFieldsObj[f.name]) {
+        const stdProject = issue.fields.project;
+        if (stdProject) customFieldsObj[f.name] = stdProject.name || stdProject.key || "";
+      }
+    }
+
+    const existingDbRow = existingByKey.get(issueKey);
+    const issueCreatedRaw = issue.fields.created;
+    const issueCreatedDate = issueCreatedRaw ? new Date(issueCreatedRaw) : null;
+    const existingKey = labelKey(existingDbRow?.importPeriod ?? null);
+
+    let bucket: "new" | "carryForwardMatched" | "carryForwardUnexpected";
+    let originPeriod: string | null = null;
+    if (existingDbRow && currentKey !== null && existingKey !== null && existingKey < currentKey) {
+      bucket = "carryForwardMatched";
+      originPeriod = existingDbRow.importPeriod;
+    } else if (!existingDbRow && priorPeriodExists && periodStartDate && issueCreatedDate && issueCreatedDate < periodStartDate) {
+      bucket = "carryForwardUnexpected";
+      originPeriod = formatPeriodLabel(issueCreatedDate.getMonth() + 1, issueCreatedDate.getFullYear());
+    } else {
+      bucket = "new";
+      if (existingDbRow && currentKey !== null && existingKey !== null && existingKey >= currentKey) {
+        originPeriod = existingDbRow.importPeriod;
+      }
+    }
+
+    const previewRow = {
+      ticketId: issueKey,
+      epicKey: issueProjectKey,
+      projectId: proj?.id || null,
+      projectName: proj?.name || jiraProjectName,
+      issueType: normalizeIssueType(issue.fields.issuetype.name),
+      summary: issue.fields.summary,
+      storyPoints: extractStoryPoints(issue.fields),
+      createdDate: issueCreatedRaw ?? null,
+      resolutionDate: issue.fields.resolutiondate,
+      assigneeId: dev?.id || null,
+      assigneeName: dev?.name || assignee?.displayName || "Unassigned",
+      customFields: customFieldsObj,
+      importable,
+      unimportableReasons: reasons,
+      bucket,
+      originPeriod,
+    };
+
+    if (bucket === "new") newInPeriod.push(previewRow);
+    else if (bucket === "carryForwardMatched") carryForwardMatched.push(previewRow);
+    else carryForwardUnexpected.push(previewRow);
+  }
+
+  const previewTickets = [...newInPeriod, ...carryForwardMatched, ...carryForwardUnexpected];
+
+  // Carry-forward the prior period's saved column filters to pre-fill the UI.
+  let previousPeriodFilters: Record<string, string[]> | null = null;
+  if (previousLabel) {
+    const priorFilter = (await client.models.JiraImportFilter.list({ filter: { importPeriod: { eq: previousLabel } }, limit: 1 })).data?.[0];
+    if (priorFilter?.columnFilters && typeof priorFilter.columnFilters === "object") {
+      previousPeriodFilters = priorFilter.columnFilters as Record<string, string[]>;
+    }
+  }
+
+  return {
+    tickets: previewTickets,
+    customFieldsConfig: extraFields,
+    buckets: { newInPeriod, carryForwardMatched, carryForwardUnexpected, missingCarryForwards },
+    periodLabel,
+    previousPeriodLabel: previousLabel,
+    previousPeriodFilters,
+  };
+}
+
+interface ImportParams {
+  tickets: any[];
+  importPeriod?: string | null;
+  columnFilters?: Record<string, string[]> | null;
+}
+
+// ─── import: persist selected tickets, auto-create projects, snapshot costs ──
+export async function importTickets(client: any, params: ImportParams): Promise<any> {
+  const { tickets, importPeriod, columnFilters } = params || ({} as ImportParams);
+  if (!Array.isArray(tickets)) return { __error: "tickets[] is required", __status: 400 };
+
+  // Step 1: auto-create missing projects from epicKey/projectName.
+  const missingProjectKeys = new Map<string, string>();
+  for (const t of tickets) {
+    if (!t.projectId && t.epicKey) {
+      const key = String(t.epicKey).toUpperCase();
+      if (!missingProjectKeys.has(key)) missingProjectKeys.set(key, t.projectName || key);
+    }
+  }
+  const allProjectsNow = await listAll(client.models.Project);
+  const existingEpicKeys = new Set(allProjectsNow.map((p: any) => String(p.epicKey).toUpperCase()));
+  const createdProjects: { id: string; epicKey: string }[] = [];
+  for (const [epicKey, projectName] of Array.from(missingProjectKeys.entries())) {
+    if (!existingEpicKeys.has(epicKey)) {
+      const proj = (await client.models.Project.create({
+        name: projectName, epicKey, status: "PLANNING", isCapitalizable: true, amortizationMonths: 36,
+      })).data;
+      if (proj) createdProjects.push({ id: proj.id, epicKey: proj.epicKey });
+    }
+  }
+
+  // Step 2: epicKey → projectId map (existing + newly created).
+  const epicToProjectId = new Map<string, string>();
+  for (const p of allProjectsNow) epicToProjectId.set(String(p.epicKey).toUpperCase(), p.id);
+  for (const p of createdProjects) epicToProjectId.set(String(p.epicKey).toUpperCase(), p.id);
+
+  // Step 3: prepare ticket records with resolved projectIds.
+  const dataToInsert = tickets
+    .filter((t: any) => t.importable !== false)
+    .map((t: any) => {
+      let sp = t.storyPoints || 0;
+      if (sp === 0 && t.customFields) {
+        const cfSp = t.customFields["Story Points"] || t.customFields["story_points"] || t.customFields["Story points"];
+        if (cfSp) sp = parseFloat(cfSp) || 0;
+      }
+      const resolvedProjectId = t.projectId || (t.epicKey ? epicToProjectId.get(String(t.epicKey).toUpperCase()) : null) || null;
+      return {
+        ticketId: t.ticketId,
+        epicKey: t.epicKey,
+        issueType: normalizeIssueType(t.issueType || "TASK"),
+        summary: t.summary,
+        storyPoints: sp,
+        resolutionDate: t.resolutionDate ? new Date(t.resolutionDate).toISOString() : null,
+        assigneeId: t.assigneeId || null,
+        projectId: resolvedProjectId,
+        customFields: t.customFields,
+        importPeriod: importPeriod || null,
+      };
+    });
+
+  if (dataToInsert.length === 0) return { message: "No tickets to import", importedCount: 0, updatedCount: 0 };
+
+  // Step 4: insert new tickets; refresh existing ones in place. importPeriod is
+  // FIRST-SEEN — moves backward (earlier backfill) but never forward.
+  const allTickets = await listAll(client.models.JiraTicket);
+  const existingByTicketId = new Map<string, any>(allTickets.map((t: any) => [t.ticketId, t]));
+  const currentKey = labelKey(importPeriod ?? null);
+
+  let importedCount = 0;
+  let updatedCount = 0;
+  for (const t of dataToInsert) {
+    const existing = existingByTicketId.get(t.ticketId);
+    if (!existing) {
+      const created = (await client.models.JiraTicket.create({
+        ticketId: t.ticketId, epicKey: t.epicKey, issueType: t.issueType, summary: t.summary,
+        storyPoints: t.storyPoints, resolutionDate: t.resolutionDate, assigneeId: t.assigneeId,
+        projectId: t.projectId, customFields: t.customFields, importPeriod: t.importPeriod,
+      })).data;
+      if (created) importedCount++;
+    } else {
+      const existingKey = labelKey(existing.importPeriod ?? null);
+      const shouldMoveBackward = currentKey !== null && existingKey !== null && currentKey < existingKey;
+      await client.models.JiraTicket.update({
+        id: existing.id,
+        epicKey: t.epicKey, issueType: t.issueType, summary: t.summary, storyPoints: t.storyPoints,
+        resolutionDate: t.resolutionDate, assigneeId: t.assigneeId, projectId: t.projectId,
+        customFields: t.customFields,
+        ...(shouldMoveBackward ? { importPeriod: t.importPeriod } : {}),
+      });
+      updatedCount++;
+    }
+  }
+
+  // Step 5: retroactively link orphaned tickets (projectId=null) by epicKey.
+  const refreshedTickets = await listAll(client.models.JiraTicket);
+  for (const proj of allProjectsNow.concat(createdProjects as any[])) {
+    const projEpic = String(proj.epicKey).toUpperCase();
+    for (const t of refreshedTickets) {
+      if (!t.projectId && String(t.epicKey).toUpperCase() === projEpic) {
+        await client.models.JiraTicket.update({ id: t.id, projectId: proj.id });
+      }
+    }
+  }
+
+  // Step 6: per-ticket cost snapshot for the period.
+  let costsUpdated = 0;
+  if (importPeriod) {
+    costsUpdated = (await persistTicketCosts(client, importPeriod)).updated;
+  }
+
+  // Persist the active column filters keyed to this period for next month's pre-fill.
+  if (importPeriod && columnFilters) {
+    const existingFilter = (await client.models.JiraImportFilter.list({ filter: { importPeriod: { eq: importPeriod } }, limit: 1 })).data?.[0];
+    if (existingFilter) await client.models.JiraImportFilter.update({ id: existingFilter.id, columnFilters });
+    else await client.models.JiraImportFilter.create({ importPeriod, columnFilters });
+  }
+
+  return {
+    message: "Import successful",
+    importedCount,
+    updatedCount,
+    projectsCreated: createdProjects.length,
+    projectsCreatedNames: createdProjects.map((p) => p.epicKey),
+    costsUpdated,
+  };
+}
+
+// ─── persistTicketCosts: snapshot allocatedAmount per ticket for a period ────
+// Port of src/lib/ticketCostPersist.ts. netCost = loaded cost × (1 − meeting
+// rate); each ticket gets netCost × appliedSP(ticket) / devTotalAppliedSP.
+async function persistTicketCosts(client: any, importPeriodLabel: string): Promise<{ updated: number }> {
+  const cfg = await loadConfig(client);
+  const globalFringeRate = cfg.FRINGE_BENEFIT_RATE ? parseFloat(cfg.FRINGE_BENEFIT_RATE) : 0.25;
+  const globalMeetingRate = cfg.MEETING_TIME_RATE ? parseFloat(cfg.MEETING_TIME_RATE) : 0;
+  const bugSpFallback = parseFloat(cfg.BUG_SP_FALLBACK ?? "1") || 1;
+  const otherSpFallback = parseFloat(cfg.OTHER_SP_FALLBACK ?? "1") || 1;
+
+  const appliedSP = (t: { storyPoints: number; issueType: string }): number =>
+    t.storyPoints > 0 ? t.storyPoints : t.issueType === "BUG" ? bugSpFallback : otherSpFallback;
+
+  const payrollImport = (await listAll(client.models.PayrollImport)).find((p: any) => p.label === importPeriodLabel);
+  if (!payrollImport) return { updated: 0 };
+
+  const periodFringeRate = payrollImport.fringeBenefitRate ?? globalFringeRate;
+  const meetingRate = payrollImport.meetingTimeRate ?? globalMeetingRate;
+
+  const developers = await listAll(client.models.Developer);
+  const devById = new Map(developers.map((d: any) => [d.id, d]));
+  const entries = (await listAll(client.models.PayrollEntry, { filter: { payrollImportId: { eq: payrollImport.id } } }))
+    .filter((e: any) => (e.grossSalary || 0) > 1);
+  if (entries.length === 0) return { updated: 0 };
+
+  // Tickets active in this period: imported on/before the period AND not
+  // resolved before it started.
+  const parsed = parsePeriodLabel(importPeriodLabel);
+  const activeLabels = parsed ? new Set(periodLabelsThrough(parsed.year, parsed.month)) : new Set([importPeriodLabel]);
+  const periodStart = parsed ? new Date(parsed.year, parsed.month - 1, 1) : null;
+  const devIds = new Set(entries.map((e: any) => e.developerId));
+  const tickets = (await listAll(client.models.JiraTicket)).filter((t: any) => {
+    if (!t.assigneeId || !devIds.has(t.assigneeId)) return false;
+    if (parsed) {
+      if (!activeLabels.has(t.importPeriod)) return false;
+      const resolved = t.resolutionDate ? new Date(t.resolutionDate) : null;
+      if (resolved && periodStart && resolved < periodStart) return false;
+    } else if (t.importPeriod !== importPeriodLabel) {
+      return false;
+    }
+    return true;
+  });
+  if (tickets.length === 0) return { updated: 0 };
+
+  const ticketsByDev = new Map<string, any[]>();
+  for (const t of tickets) {
+    const arr = ticketsByDev.get(t.assigneeId) ?? [];
+    arr.push(t);
+    ticketsByDev.set(t.assigneeId, arr);
+  }
+
+  const updateMap = new Map<string, number>();
+  for (const entry of entries) {
+    const devTickets = ticketsByDev.get(entry.developerId) ?? [];
+    if (devTickets.length === 0) continue;
+    const dev = devById.get(entry.developerId);
+    const salary = entry.grossSalary;
+    const devFringeRate = dev?.fringeBenefitRate ?? periodFringeRate;
+    const fringe = salary * devFringeRate;
+    const sbc = entry.sbcAmount ?? dev?.stockCompAllocation ?? 0;
+    const netCost = (salary + fringe + sbc) * (1 - meetingRate);
+    const devTotalAppliedSP = devTickets.reduce((s: number, t: any) => s + appliedSP(t), 0);
+    if (devTotalAppliedSP === 0) continue;
+    for (const t of devTickets) {
+      updateMap.set(t.id, Math.round(netCost * (appliedSP(t) / devTotalAppliedSP) * 100) / 100);
+    }
+  }
+
+  for (const [id, cost] of Array.from(updateMap.entries())) {
+    await client.models.JiraTicket.update({ id, allocatedAmount: cost });
+  }
+  return { updated: updateMap.size };
+}

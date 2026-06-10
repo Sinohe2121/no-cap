@@ -11,10 +11,16 @@ Amplify.configure(resourceConfig, libraryOptions);
 const client = generateClient<Schema>();
 
 // Imported after configure so the operations receive a ready client.
-import { testConnection, fetchFields, syncTickets, syncUsers } from "./jira";
+import { testConnection, fetchFields, syncTickets, syncUsers, previewImport, importTickets } from "./jira";
 
 export const handler: Schema["jiraProxy"]["functionHandler"] = async (event) => {
   const action = event.arguments.action;
+  // `payload` is the AWSJSON arg carrying preview/import params. It may arrive
+  // already-parsed (object) or as a raw JSON string depending on the client.
+  const rawPayload = (event.arguments as any).payload;
+  const payload = typeof rawPayload === "string"
+    ? (() => { try { return JSON.parse(rawPayload); } catch { return {}; } })()
+    : (rawPayload ?? {});
   let result: unknown;
   try {
     switch (action) {
@@ -29,6 +35,12 @@ export const handler: Schema["jiraProxy"]["functionHandler"] = async (event) => 
         break;
       case "sync-users":
         result = await syncUsers(client);
+        break;
+      case "preview":
+        result = await previewImport(client, payload);
+        break;
+      case "import":
+        result = await importTickets(client, payload);
         break;
       default:
         throw new Error(`Unknown jira action: ${action}`);
