@@ -343,6 +343,14 @@ body {
   border-spacing: 0;
 }
 
+/* Scroll container for wide tables: lets a table keep its natural width and
+   scroll INSIDE its card instead of overflowing the viewport and clipping the
+   trailing columns. Wrap any .data-table wider than ~6 columns in this. */
+.table-scroll {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
 .data-table thead th {
   padding: 12px 16px;
   font-size: 11px;
