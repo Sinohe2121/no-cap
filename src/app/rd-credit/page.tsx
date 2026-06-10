@@ -389,6 +389,112 @@ export default function RDCreditPage() {
                     <p className="text-sm" style={{ color: '#A4A9B6' }}>Import payroll periods for {year} and mark projects as QRE-eligible to begin.</p>
                 </div>
             )}
+
+            <Section174 year={year} />
+        </div>
+    );
+}
+
+// ─── Section 174 capitalization schedule ────────────────────────────────────
+
+interface S174Vintage {
+    vintageYear: number;
+    base: number;
+    rateThisYear: number;
+    deductionThisYear: number;
+    amortizedThroughYear: number;
+    remaining: number;
+    fullyAmortized: boolean;
+}
+interface S174Data {
+    year: number;
+    method: string;
+    currentYearBase: number;
+    currentYearDeduction: number;
+    deferredThisYear: number;
+    totalDeduction: number;
+    totalRemaining: number;
+    vintages: S174Vintage[];
+}
+
+function Section174({ year }: { year: number }) {
+    const [data, setData] = useState<S174Data | null>(null);
+    const [loading, setLoading] = useState(true);
+
+    useEffect(() => {
+        setLoading(true);
+        fetch(`/api/rd-credit/section174?year=${year}`)
+            .then((r) => r.ok ? r.json() : null)
+            .then(setData)
+            .finally(() => setLoading(false));
+    }, [year]);
+
+    if (loading || !data) return null;
+
+    return (
+        <div className="mt-8">
+            <div className="flex items-center gap-3 mb-4">
+                <h2 className="text-sm font-bold" style={{ color: '#3F4450' }}>Section 174 Capitalization Schedule — Tax Year {data.year}</h2>
+                <span className="badge text-[10px]" style={{ background: '#F5F3FF', color: '#4141A2' }}>TCJA</span>
+            </div>
+            <div className="rounded-xl p-3 mb-4" style={{ background: '#F5F3FF', border: '1px solid rgba(65,65,162,0.15)' }}>
+                <p className="text-xs" style={{ color: '#717684' }}>
+                    <Info className="w-3.5 h-3.5 inline mr-1" style={{ color: '#4141A2', verticalAlign: '-2px' }} />
+                    {data.method}. R&amp;E base per vintage year = total engineering labor from posted journal entries (capitalized + expensed + overhead). For tax planning — confirm with your tax preparer.
+                </p>
+            </div>
+
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-5">
+                <SummaryCard icon={DollarSign} label={`${data.year} R&E Base`} value={fmt(data.currentYearBase)} sub="Labor expenditures this tax year" />
+                <SummaryCard icon={DollarSign} label={`${data.year} §174 Deduction`} value={fmt(data.totalDeduction)} sub="Across all vintages" color="#21944E" />
+                <SummaryCard icon={DollarSign} label="Deferred This Year" value={fmt(data.deferredThisYear)} sub="Spent minus deductible (book/tax wedge)" color="#D3A236" />
+                <SummaryCard icon={DollarSign} label="Capitalized Balance" value={fmt(data.totalRemaining)} sub={`Un-amortized §174 asset at EOY ${data.year}`} color="#FA4338" />
+            </div>
+
+            <div className="glass-card overflow-hidden">
+                <table className="data-table">
+                    <thead>
+                        <tr>
+                            <th>Vintage Year</th>
+                            <th style={{ textAlign: 'right' }}>R&amp;E Base</th>
+                            <th style={{ textAlign: 'right' }}>Rate in {data.year}</th>
+                            <th style={{ textAlign: 'right' }}>Deduction in {data.year}</th>
+                            <th style={{ textAlign: 'right' }}>Amortized to Date</th>
+                            <th style={{ textAlign: 'right' }}>Remaining</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {data.vintages.map((v) => (
+                            <tr key={v.vintageYear}>
+                                <td>
+                                    <span className="text-sm font-medium" style={{ color: '#3F4450' }}>{v.vintageYear}</span>
+                                    {v.fullyAmortized && <span className="badge text-[10px] ml-2" style={{ background: '#EBF5EF', color: '#21944E' }}>Fully amortized</span>}
+                                </td>
+                                <td className="text-right"><span className="text-sm" style={{ color: '#3F4450' }}>{fmt(v.base)}</span></td>
+                                <td className="text-right"><span className="text-sm" style={{ color: '#717684' }}>{pct(v.rateThisYear)}</span></td>
+                                <td className="text-right"><span className="text-sm font-semibold" style={{ color: '#21944E' }}>{fmt(v.deductionThisYear)}</span></td>
+                                <td className="text-right"><span className="text-sm" style={{ color: '#717684' }}>{fmt(v.amortizedThroughYear)}</span></td>
+                                <td className="text-right"><span className="text-sm font-semibold" style={{ color: '#FA4338' }}>{fmt(v.remaining)}</span></td>
+                            </tr>
+                        ))}
+                        {data.vintages.length === 0 && (
+                            <tr><td colSpan={6} className="text-center py-6"><span className="text-sm" style={{ color: '#A4A9B6' }}>No posted journal entries through {data.year} — generate period entries first.</span></td></tr>
+                        )}
+                    </tbody>
+                    {data.vintages.length > 0 && (
+                        <tfoot>
+                            <tr style={{ borderTop: '2px solid #E2E4E9' }}>
+                                <td><span className="text-sm font-bold" style={{ color: '#3F4450' }}>Total</span></td>
+                                <td className="text-right"><span className="text-sm font-bold" style={{ color: '#3F4450' }}>{fmt(data.vintages.reduce((s, v) => s + v.base, 0))}</span></td>
+                                <td />
+                                <td className="text-right"><span className="text-sm font-bold" style={{ color: '#21944E' }}>{fmt(data.totalDeduction)}</span></td>
+                                <td />
+                                <td className="text-right"><span className="text-sm font-bold" style={{ color: '#FA4338' }}>{fmt(data.totalRemaining)}</span></td>
+                            </tr>
+                        </tfoot>
+                    )}
+                </table>
+            </div>
         </div>
     );
 }

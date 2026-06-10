@@ -5,6 +5,71 @@
  */
 import { client, listAll, isTicketActiveInPeriod, loadEngineConfig, makeAppliedSP } from "./_shared";
 
+/**
+ * GET /api/rd-credit/section174?year= — TCJA §174 capitalization schedule.
+ *
+ * Post-2021, ALL specified research & experimental expenditures must be
+ * capitalized and amortized: domestic over 5 years with the half-year
+ * convention (10% / 20% / 20% / 20% / 20% / 10% across 6 tax years per
+ * vintage). The yearly R&E base here is total engineering labor from posted
+ * journal entries — capitalized + expensed + meeting overhead (book
+ * amortization is excluded: it's the book schedule, not an expenditure).
+ */
+const S174_RATES = [0.10, 0.20, 0.20, 0.20, 0.20, 0.10];
+
+export async function section174(query: URLSearchParams): Promise<any> {
+  const year = parseInt(query.get("year") || String(new Date().getFullYear()), 10);
+  const [journals, periods] = await Promise.all([
+    listAll(client.models.JournalEntry),
+    listAll(client.models.AccountingPeriod),
+  ]);
+  const yearByPeriodId = new Map(periods.map((p) => [p.id, p.year]));
+  const RE_TYPES = new Set(["CAPITALIZATION", "EXPENSE", "EXPENSE_BUG", "EXPENSE_TASK", "ADJUSTMENT"]);
+
+  const baseByYear = new Map<number, number>();
+  for (const je of journals) {
+    if (!RE_TYPES.has(je.entryType)) continue;
+    const y = yearByPeriodId.get(je.periodId);
+    if (y === undefined || y > year) continue;
+    baseByYear.set(y, (baseByYear.get(y) ?? 0) + (je.amount ?? 0));
+  }
+
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const vintages = Array.from(baseByYear.entries())
+    .filter(([, base]) => base > 0)
+    .sort(([a], [b]) => a - b)
+    .map(([vintageYear, base]) => {
+      const age = year - vintageYear; // 0 = current tax year
+      const deductionThisYear = age >= 0 && age < S174_RATES.length ? base * S174_RATES[age] : 0;
+      const amortizedThroughYear = S174_RATES.slice(0, Math.min(Math.max(age + 1, 0), S174_RATES.length)).reduce((s, r) => s + r, 0) * base;
+      return {
+        vintageYear,
+        base: round2(base),
+        rateThisYear: age >= 0 && age < S174_RATES.length ? S174_RATES[age] : 0,
+        deductionThisYear: round2(deductionThisYear),
+        amortizedThroughYear: round2(Math.min(amortizedThroughYear, base)),
+        remaining: round2(Math.max(0, base - amortizedThroughYear)),
+        fullyAmortized: age >= S174_RATES.length - 1,
+      };
+    });
+
+  const currentBase = round2(baseByYear.get(year) ?? 0);
+  const totalDeduction = round2(vintages.reduce((s, v) => s + v.deductionThisYear, 0));
+  const totalRemaining = round2(vintages.reduce((s, v) => s + v.remaining, 0));
+  return {
+    year,
+    method: "5-year straight-line, half-year convention (domestic R&E, IRC §174 as amended by TCJA)",
+    currentYearBase: currentBase,
+    currentYearDeduction: round2(currentBase * S174_RATES[0]),
+    // The book-vs-tax wedge finance teams plan around: R&E spent this year
+    // minus what §174 lets them deduct this year (across all vintages).
+    deferredThisYear: round2(currentBase - totalDeduction),
+    totalDeduction,
+    totalRemaining,
+    vintages,
+  };
+}
+
 export async function form6765(query: URLSearchParams): Promise<any> {
   const year = parseInt(query.get("year") || String(new Date().getFullYear()), 10);
   const [ec, imports, entries, developers, tickets, projects, contractors] = await Promise.all([

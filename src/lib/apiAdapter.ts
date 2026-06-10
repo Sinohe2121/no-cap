@@ -29,7 +29,7 @@ import { payrollPeriods, payrollPeriod, payrollRegister } from "./api/payroll";
 import { rollForward, financialReport, quarterlyPl, payrollAudit } from "./api/accountingReports";
 import { costAllocation, ticketMatrix } from "./api/costAllocation";
 import { periodProjects } from "./api/wizard";
-import { form6765 } from "./api/rdCredit";
+import { form6765, section174 } from "./api/rdCredit";
 import { auditAnomalies, auditPack, auditCommentary, asuReport } from "./api/audit";
 import { memosLiveData } from "./api/memosLiveData";
 import { payrollRegisterImport, rosterCsv } from "./api/imports";
@@ -535,6 +535,7 @@ const routes: Route[] = [
   // ── Wizard period projects + R&D Form 6765 ──
   { method: "GET", re: /^\/api\/wizard\/period-projects$/, handler: async ({ query }) => periodProjects(query) },
   { method: "GET", re: /^\/api\/rd-credit\/form6765$/, handler: async ({ query }) => form6765(query) },
+  { method: "GET", re: /^\/api\/rd-credit\/section174$/, handler: async ({ query }) => section174(query) },
 
   // ── Reports (static report paths before the :slug dispatcher) ──
   { method: "GET", re: /^\/api\/reports\/portfolio$/, handler: async ({ query }) => portfolio(query) },
