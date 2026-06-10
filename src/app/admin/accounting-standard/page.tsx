@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { BookOpen, ArrowLeft, Save, AlertTriangle, X, CalendarDays, Check, Layers } from 'lucide-react';
+import ClassificationRulesSection from './ClassificationRulesSection';
 
 const PROJECT_STATUSES: { key: 'PLANNING' | 'DEV' | 'LIVE' | 'RETIRED'; label: string; description: string }[] = [
     { key: 'PLANNING', label: 'Planning',  description: 'Pre-feasibility / scoping. R&D-phase work; default expensed.' },
@@ -256,6 +257,8 @@ export default function AccountingStandardPage() {
                     })}
                 </div>
             </div>
+
+            <ClassificationRulesSection />
 
             <div className="glass-card p-6 mt-8">
                 <div className="flex items-center justify-between mb-8">

@@ -11,7 +11,6 @@ const Login = lazy(() => import("@/app/login/page"));
 
 const Accounting = lazy(() => import("@/app/accounting/page"));
 const AccountingJournal = lazy(() => import("@/app/accounting/journal-entries/page"));
-const AccountingRules = lazy(() => import("@/app/accounting/classification-rules/page"));
 const AccountingRollForward = lazy(() => import("@/app/accounting/roll-forward/page"));
 const AccountingFinancialReporting = lazy(() => import("@/app/accounting/financial-reporting/page"));
 
@@ -72,7 +71,8 @@ export default function App() {
 
             <Route path="/accounting" element={<Accounting />} />
             <Route path="/accounting/journal-entries" element={<AccountingJournal />} />
-            <Route path="/accounting/classification-rules" element={<AccountingRules />} />
+            {/* Classification rules moved into the Admin Portal's accounting settings */}
+            <Route path="/accounting/classification-rules" element={<Navigate to="/admin/accounting-standard" replace />} />
             <Route path="/accounting/roll-forward" element={<AccountingRollForward />} />
             <Route path="/accounting/financial-reporting" element={<AccountingFinancialReporting />} />
 

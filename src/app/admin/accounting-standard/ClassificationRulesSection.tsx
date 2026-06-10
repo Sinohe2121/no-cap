@@ -1,9 +1,8 @@
 'use client';
 
 import { useEffect, useState } from 'react';
-import Link from 'next/link';
 import {
-    ArrowLeft, ListFilter, Loader2, Plus, Trash2,
+    ListFilter, Loader2, Plus, Trash2,
     ArrowUp, ArrowDown, GripVertical, RotateCcw, CheckCircle,
 } from 'lucide-react';
 
@@ -31,8 +30,8 @@ const CAP_OPTIONS = [
     { value: 'null', label: 'Any' },
 ];
 
-// ─── Page ─────────────────────────────────────────────────────────────────────
-export default function ClassificationRulesPage() {
+// ─── Section ──────────────────────────────────────────────────────────────────
+export default function ClassificationRulesSection() {
     const [rules, setRules]               = useState<CapRule[]>([]);
     const [rulesLoading, setRulesLoading] = useState(true);
     const [rulesSaving, setRulesSaving]   = useState(false);
@@ -85,23 +84,17 @@ export default function ClassificationRulesPage() {
     };
 
     return (
-        <div>
-            {/* Header */}
+        <div className="glass-card p-6 mt-8">
+            {/* Section header */}
             <div className="flex items-center justify-between mb-8">
-                <div>
-                    <div className="flex items-center gap-2 mb-1">
-                        <Link href="/accounting" style={{ textDecoration: 'none' }}>
-                            <span className="text-xs font-medium" style={{ color: '#A4A9B6' }}>
-                                <ArrowLeft className="w-3.5 h-3.5 inline mr-1" />
-                                Accounting &amp; Reporting
-                            </span>
-                        </Link>
+                <div className="flex items-center gap-3">
+                    <div className="w-12 h-12 rounded-xl flex items-center justify-center" style={{ background: '#F5F3FF' }}>
+                        <ListFilter className="w-6 h-6" style={{ color: '#4141A2' }} />
                     </div>
-                    <h1 className="section-header flex items-center gap-2">
-                        <ListFilter className="w-5 h-5" style={{ color: '#4141A2' }} />
-                        Classification Rules
-                    </h1>
-                    <p className="section-subtext">Priority-ordered rules that determine how each ticket is classified for capitalization</p>
+                    <div>
+                        <h2 className="text-sm font-black uppercase tracking-wider" style={{ color: '#3F4450' }}>Classification Rules</h2>
+                        <p className="text-xs font-semibold" style={{ color: '#A4A9B6' }}>Priority-ordered rules that determine how each ticket is classified for capitalization.</p>
+                    </div>
                 </div>
                 <div className="flex items-center gap-2">
                     <button onClick={resetRules} className="btn-ghost text-xs" style={{ color: '#A4A9B6' }}>
@@ -122,7 +115,7 @@ export default function ClassificationRulesPage() {
             </div>
 
             {/* Rules table */}
-            <div className="glass-card mb-6" style={{ overflow: 'hidden' }}>
+            <div className="rounded-xl mb-6 border" style={{ overflow: 'hidden', borderColor: '#E2E4E9' }}>
                 {rulesLoading ? (
                     <div className="flex items-center justify-center py-12">
                         <Loader2 className="w-6 h-6 animate-spin" style={{ color: '#A4A9B6' }} />
@@ -187,7 +180,7 @@ export default function ClassificationRulesPage() {
             </div>
 
             {/* Add Rule Form */}
-            <div className="glass-card p-5">
+            <div className="rounded-xl p-5 border" style={{ background: '#F6F6F9', borderColor: '#E2E4E9' }}>
                 <p className="text-xs font-semibold mb-4" style={{ color: '#3F4450' }}>Add New Rule</p>
                 <div className="flex flex-wrap items-end gap-3">
                     <div>

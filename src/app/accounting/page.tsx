@@ -5,7 +5,7 @@ import Link from 'next/link';
 import {
     Calculator, BarChart2, RefreshCw,
     GitCompareArrows, Package, FileText, FlaskConical,
-    Loader2, ListFilter,
+    Loader2,
 } from 'lucide-react';
 import { usePeriod } from '@/context/PeriodContext';
 
@@ -73,14 +73,6 @@ export default function AccountingHubPage() {
     const [financialData, setFinancialData]   = useState<FinancialReport | null>(null);
     const [rollData, setRollData]             = useState<RollForwardData | null>(null);
     const [loading, setLoading]               = useState(true);
-
-    // ── Classification rules: fetch count for the summary card ───────────────
-    const [rulesCount, setRulesCount] = useState(0);
-    useEffect(() => {
-        fetch('/api/rules')
-            .then(r => r.ok ? r.json() : [])
-            .then((data: any[]) => setRulesCount(Array.isArray(data) ? data.length : 0));
-    }, []);
 
     // Fetch financial data whenever the global period filter changes
     useEffect(() => {
@@ -322,30 +314,6 @@ export default function AccountingHubPage() {
                     );
                 })}
             </div>
-
-            {/* ── Classification Rules (summary card) ──────────────────── */}
-            <Link href="/accounting/classification-rules" style={{ textDecoration: 'none' }}>
-                <div className="glass-card p-6 flex items-center justify-between" style={{ cursor: 'pointer' }}>
-                    <div className="flex items-center gap-4">
-                        <div className="w-10 h-10 rounded-xl flex items-center justify-center flex-shrink-0" style={{ background: '#F5F3FF' }}>
-                            <ListFilter className="w-5 h-5" style={{ color: '#4141A2' }} />
-                        </div>
-                        <div>
-                            <h2 className="text-sm font-bold" style={{ color: 'var(--fg-1)' }}>Classification Rules</h2>
-                            <p className="text-xs mt-0.5" style={{ color: 'var(--fg-3)' }}>
-                                Priority-ordered rules that determine how each ticket is classified for capitalization
-                            </p>
-                        </div>
-                    </div>
-                    <div className="flex items-center gap-6">
-                        <div className="text-right">
-                            <p className="text-xl font-black" style={{ color: '#4141A2' }}>{rulesCount}</p>
-                            <p className="text-[10px] uppercase tracking-wider font-semibold" style={{ color: 'var(--fg-3)' }}>Active Rules</p>
-                        </div>
-                        <span className="text-sm font-semibold" style={{ color: '#4141A2' }}>Manage →</span>
-                    </div>
-                </div>
-            </Link>
         </div>
     );
 }
