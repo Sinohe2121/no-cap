@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useRef } from 'react';
-import { Upload, X, Check, AlertCircle, ChevronLeft, ChevronRight, UserPlus } from 'lucide-react';
+import { Upload, X, Check, AlertCircle, ChevronLeft, ChevronRight, UserPlus, RefreshCw } from 'lucide-react';
 import { formatPeriodLabel } from '@/lib/periodLabel';
 
 const MONTH_NAMES = ['January','February','March','April','May','June','July','August','September','October','November','December'];
@@ -57,6 +57,7 @@ export default function PayrollImportModal({ onClose, onImported }: PayrollImpor
     const [csvFile, setCsvFile] = useState<File | null>(null);
     const [importing, setImporting] = useState(false);
     const [importResult, setImportResult] = useState<{ imported: number; skipped: number; errors: string[] } | null>(null);
+    const [jiraSync, setJiraSync] = useState<{ status: 'syncing' | 'done' | 'error'; message: string } | null>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     // Year + month picker state
@@ -172,10 +173,30 @@ export default function PayrollImportModal({ onClose, onImported }: PayrollImpor
                 errors: result.errors ?? (result.error ? [result.error] : []),
             });
             onImported();
+            if ((result.imported ?? 0) > 0) void syncJiraUserIds();
         } catch {
             setImportResult({ imported: 0, skipped: 0, errors: ['Import failed unexpectedly'] });
         } finally {
             setImporting(false);
+        }
+    };
+
+    // Best-effort follow-up: the import can add developers to the roster, so
+    // resolve Jira account IDs for anyone missing one. Never blocks or fails
+    // the import itself; skips silently when Jira isn't configured.
+    const syncJiraUserIds = async () => {
+        setJiraSync({ status: 'syncing', message: 'Syncing Jira user IDs…' });
+        try {
+            const r = await fetch('/api/integrations/jira/sync-users', { method: 'POST' });
+            const d = await r.json();
+            if (d.error) {
+                if (d.configRequired || /not configured/i.test(d.error)) { setJiraSync(null); return; }
+                setJiraSync({ status: 'error', message: `Jira user ID sync failed: ${d.error}` });
+            } else {
+                setJiraSync({ status: 'done', message: `Matched ${d.matched} of ${d.total} developers to Jira accounts (${d.unmatched} unmatched)` });
+            }
+        } catch {
+            setJiraSync({ status: 'error', message: 'Jira user ID sync failed' });
         }
     };
 
@@ -223,6 +244,22 @@ export default function PayrollImportModal({ onClose, onImported }: PayrollImpor
                                 {importResult.errors.map((err, i) => (
                                     <p key={i} className="text-xs" style={{ color: '#FA4338' }}>{err}</p>
                                 ))}
+                            </div>
+                        )}
+                        {jiraSync && (
+                            <div className="flex items-center gap-2 mb-4 p-3 rounded-lg" style={{
+                                background: jiraSync.status === 'error' ? '#FFF5F5' : jiraSync.status === 'done' ? '#EBF5EF' : '#F6F6F9',
+                            }}>
+                                {jiraSync.status === 'syncing'
+                                    ? <RefreshCw className="w-4 h-4 flex-shrink-0 animate-spin" style={{ color: '#717684' }} />
+                                    : jiraSync.status === 'done'
+                                        ? <Check className="w-4 h-4 flex-shrink-0" style={{ color: '#21944E' }} />
+                                        : <AlertCircle className="w-4 h-4 flex-shrink-0" style={{ color: '#FA4338' }} />}
+                                <span className="text-xs font-medium" style={{
+                                    color: jiraSync.status === 'error' ? '#FA4338' : jiraSync.status === 'done' ? '#21944E' : '#717684',
+                                }}>
+                                    {jiraSync.message}
+                                </span>
                             </div>
                         )}
                         <button onClick={onClose} className="btn-primary w-full">Done</button>
