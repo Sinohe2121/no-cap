@@ -73,14 +73,15 @@ export async function memosLiveData(query: URLSearchParams): Promise<any> {
   }
 
   if (type === "PAYROLL_SUMMARY") {
-    const [imports, entries] = await Promise.all([listAll(client.models.PayrollImport), listAll(client.models.PayrollEntry)]);
+    const [imports, entries, fringeRaw] = await Promise.all([listAll(client.models.PayrollImport), listAll(client.models.PayrollEntry), configValue("FRINGE_BENEFIT_RATE")]);
+    const globalFringeRate = fringeRaw ? parseFloat(fringeRaw) : 0.25;
     const entriesByImport = new Map<string, any[]>();
     for (const e of entries) { const arr = entriesByImport.get(e.payrollImportId) ?? []; arr.push(e); entriesByImport.set(e.payrollImportId, arr); }
     const rows = imports.filter((i) => i.year === year).sort((a, b) => new Date(a.payDate).getTime() - new Date(b.payDate).getTime()).map((imp) => {
       const impEntries = entriesByImport.get(imp.id) ?? [];
       const totalGross = impEntries.reduce((s, e) => s + e.grossSalary, 0);
       const totalSBC = impEntries.reduce((s, e) => s + (e.sbcAmount || 0), 0);
-      const fringeRate = imp.fringeBenefitRate ?? 0.25;
+      const fringeRate = imp.fringeBenefitRate ?? globalFringeRate;
       const meetingRate = imp.meetingTimeRate ?? 0;
       const fringe = totalGross * fringeRate;
       const loaded = totalGross + fringe + totalSBC;

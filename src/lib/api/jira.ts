@@ -157,6 +157,32 @@ const labelChronoKey = (label: string | null): number | null => {
   return p ? p.year * 12 + (p.month - 1) : null;
 };
 
+/** Full sync: loop Lambda chunks until the cursor is exhausted — one call
+ *  paginating a large Jira instance blows AppSync's hard 30s resolver cap. */
+export async function jiraSyncFull(): Promise<any> {
+  let cursor: { keyIdx?: number; pageToken?: string } | undefined = undefined;
+  let synced = 0, skipped = 0, errors = 0;
+  const byProject: Record<string, number> = {};
+  const unmatched = new Set<string>();
+  for (let i = 0; i < 200; i++) {
+    const r: any = await jiraProxy("sync", cursor ? { cursor } : undefined);
+    if (r?.error || r?.ok === false || r?.configRequired) return r;
+    synced += r.synced ?? 0;
+    skipped += r.skipped ?? 0;
+    errors += r.errors ?? 0;
+    for (const [k, v] of Object.entries(r.byProject ?? {})) byProject[k] = (byProject[k] || 0) + (v as number);
+    for (const id of r.unmatchedAccountIds ?? []) unmatched.add(id);
+    if (r.done !== false) break;
+    cursor = r.cursor;
+  }
+  const projectSummary = Object.entries(byProject).map(([k, v]) => `${k}: ${v}`).join(", ");
+  return {
+    message: `Synced ${synced} ticket${synced !== 1 ? "s" : ""}${skipped > 0 ? ` (${skipped} skipped — no matching developer)` : ""}${errors > 0 ? ` (${errors} errors)` : ""}`,
+    synced, skipped, errors, byProject, projectSummary,
+    unmatchedAccountIds: unmatched.size > 0 ? Array.from(unmatched) : undefined,
+  };
+}
+
 /** Full-universe preview: loop Lambda chunks until Jira pagination exhausts. */
 export async function jiraPreviewFull(body: any): Promise<any> {
   const params = {

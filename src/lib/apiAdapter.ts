@@ -37,7 +37,7 @@ import { getLogo, search, sbcRegister } from "./api/misc";
 import { getLlmConfig, postLlmConfig, deleteLlmConfig, llmModels } from "./api/adminLlm";
 import { engineeringHealth } from "./api/engineeringHealth";
 import { slugReport, portfolio, forecast, amortizationSchedule, budgetVsActuals, patchBudgetTarget, periodComparison } from "./api/reports";
-import { getJiraConfig, saveJiraConfig, getJiraLastSync, jiraProxy, jiraPreviewFull, jiraImportFull } from "./api/jira";
+import { getJiraConfig, saveJiraConfig, getJiraLastSync, jiraProxy, jiraSyncFull, jiraPreviewFull, jiraImportFull } from "./api/jira";
 import { githubEvents, githubRepos, addGithubRepo, deleteGithubRepo, patchGithubRepo, githubSyncStatus } from "./api/github";
 import { logicFlow } from "./api/logicFlow";
 import { auditExport } from "./api/auditExport";
@@ -351,7 +351,8 @@ const routes: Route[] = [
     method: "POST",
     re: /^\/api\/integrations\/jira-sync$/,
     handler: async () => {
-      const r = await jiraProxy("sync");
+      // Browser-orchestrated chunk loop — one Lambda call per few Jira pages.
+      const r = await jiraSyncFull();
       // A framework-level failure comes back as { ok:false, error } — re-throw so
       // the page shows it as a sync error (red) rather than a green "success".
       // The Lambda's own "not configured" result carries { configRequired } and

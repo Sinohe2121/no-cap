@@ -105,7 +105,11 @@ export async function getProjectAmortization(id: string): Promise<any> {
   if (amortizableTickets.length === 0 && !hasProjectLevelAmort) return { rows: [], costBasis: 0, defaultMonthly: 0, hasOverrides: false };
 
   const monthCharges = new Map<string, number>();
-  let totalCostBasis = 0;
+  // Basis = the same gross the page header shows (booked capitalization +
+  // legacy opening balance) so the two NBVs on the page agree. Charges below
+  // come only from resolved tickets + the legacy layer — unresolved booked
+  // cost sits in the basis without amortizing yet, exactly like the books.
+  let totalCostBasis = accumulatedCost;
   let earliestStart: Date | null = null;
   let latestEnd: Date | null = null;
   for (const t of amortizableTickets) {
@@ -113,7 +117,6 @@ export async function getProjectAmortization(id: string): Promise<any> {
     const resDate = new Date(t.resolutionDate);
     const amortStart = new Date(resDate.getFullYear(), resDate.getMonth() + 1, 1);
     const monthlyCharge = t.allocatedAmount / months;
-    totalCostBasis += t.allocatedAmount;
     if (!earliestStart || amortStart < earliestStart) earliestStart = amortStart;
     for (let i = 0; i < months; i++) {
       const d = new Date(amortStart.getFullYear(), amortStart.getMonth() + i, 1);
@@ -121,20 +124,21 @@ export async function getProjectAmortization(id: string): Promise<any> {
       if (!latestEnd || d > latestEnd) latestEnd = d;
     }
   }
-  if (hasProjectLevelAmort && launchDate) {
-    const projCost = accumulatedCost + startingBalance;
-    const remainingCost = Math.max(0, projCost - (project.startingAmortization || 0));
-    if (amortizableTickets.length === 0 && remainingCost > 0) {
-      totalCostBasis = projCost;
-      const launch = new Date(launchDate);
-      const amortStart = new Date(launch.getFullYear(), launch.getMonth() + 1, 1);
-      const monthlyCharge = remainingCost / amortizationMonths;
-      if (!earliestStart || amortStart < earliestStart) earliestStart = amortStart;
-      for (let i = 0; i < amortizationMonths; i++) {
-        const d = new Date(amortStart.getFullYear(), amortStart.getMonth() + i, 1);
-        monthCharges.set(`${d.getFullYear()}-${d.getMonth() + 1}`, (monthCharges.get(`${d.getFullYear()}-${d.getMonth() + 1}`) || 0) + monthlyCharge);
-        if (!latestEnd || d > latestEnd) latestEnd = d;
-      }
+  // The legacy startingBalance layer amortizes as its own schedule alongside
+  // the ticket-level charges (mirrors the close engine). It used to be added
+  // only when the project had NO tickets, so mixed projects showed a cost
+  // basis here that disagreed with the header NBV on the same page.
+  const legacyRemaining = Math.max(0, startingBalance - (project.startingAmortization || 0));
+  if (launchDate && amortizationMonths > 0 && legacyRemaining > 0) {
+    totalCostBasis += startingBalance;
+    const launch = new Date(launchDate);
+    const amortStart = new Date(launch.getFullYear(), launch.getMonth() + 1, 1);
+    const monthlyCharge = legacyRemaining / amortizationMonths;
+    if (!earliestStart || amortStart < earliestStart) earliestStart = amortStart;
+    for (let i = 0; i < amortizationMonths; i++) {
+      const d = new Date(amortStart.getFullYear(), amortStart.getMonth() + i, 1);
+      monthCharges.set(`${d.getFullYear()}-${d.getMonth() + 1}`, (monthCharges.get(`${d.getFullYear()}-${d.getMonth() + 1}`) || 0) + monthlyCharge);
+      if (!latestEnd || d > latestEnd) latestEnd = d;
     }
   }
   if (!earliestStart || !latestEnd) return { rows: [], costBasis: 0, defaultMonthly: 0, hasOverrides: false };
