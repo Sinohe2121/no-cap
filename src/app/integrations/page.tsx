@@ -1,30 +1,8 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
-import { RefreshCw, Upload, CheckCircle, Github, ListFilter, Plus, Trash2, ArrowUp, ArrowDown, GripVertical, RotateCcw, Unlink, Link as LinkIcon, Users, AlertCircle, Eye, EyeOff, Zap, X as XIcon, Settings, WifiOff, Wifi, ArrowLeft } from 'lucide-react';
-
-interface CapRule {
-    priority: number;
-    issueType: string;
-    projectStatus: string;
-    projectCapitalizable: boolean | null;
-    action: string;
-}
-
-const ISSUE_TYPES = ['STORY', 'BUG', 'TASK', 'EPIC', 'SUBTASK', 'ANY'];
-const PROJECT_STATUSES = ['PLANNING', 'DEV', 'LIVE', 'RETIRED', 'ANY'];
-const CAP_OPTIONS = [
-    { value: 'true', label: 'Yes (capitalizable only)' },
-    { value: 'false', label: 'No (non-capitalizable only)' },
-    { value: 'null', label: 'Any' },
-];
-
-function actionBadge(action: string) {
-    if (action === 'CAPITALIZE') return { bg: '#EBF5EF', color: '#21944E' };
-    if (action === 'EXPENSE') return { bg: '#FFF5F5', color: '#FA4338' };
-    return { bg: '#F6F6F9', color: '#717684' };
-}
+import { RefreshCw, Upload, CheckCircle, Github, Plus, ArrowUp, ArrowDown, GripVertical, Unlink, Link as LinkIcon, Users, AlertCircle, Eye, EyeOff, Zap, X as XIcon, Settings, WifiOff, Wifi, ArrowLeft } from 'lucide-react';
 
 export default function IntegrationsPage() {
     // ── Jira Config state ──────────────────────────────────────────────────────
@@ -62,22 +40,6 @@ export default function IntegrationsPage() {
     // ── Jira User ID Sync state ──────────────────────────────────────────────
     const [jiraIdSyncing, setJiraIdSyncing] = useState(false);
     const [jiraIdSyncResult, setJiraIdSyncResult] = useState<string | null>(null);
-
-    // ── Payroll upload state ────────────────────────────────────────────────────
-    const [uploading, setUploading] = useState(false);
-    const [uploadResult, setUploadResult] = useState<string | null>(null);
-    const [dragging, setDragging] = useState(false);
-    const fileInputRef = useRef<HTMLInputElement>(null);
-
-    // Classification rules state
-    const [rules, setRules] = useState<CapRule[]>([]);
-    const [rulesLoading, setRulesLoading] = useState(true);
-    const [rulesSaving, setRulesSaving] = useState(false);
-    const [rulesSaved, setRulesSaved] = useState(false);
-    const [newRule, setNewRule] = useState<CapRule>({
-        priority: 99, issueType: 'STORY', projectStatus: 'DEV',
-        projectCapitalizable: true, action: 'CAPITALIZE',
-    });
 
     // GitHub integration state
     const [ghRepos, setGhRepos] = useState<{ id: string; owner: string; name: string; projectId: string | null; isActive: boolean }[]>([]);
@@ -130,11 +92,6 @@ export default function IntegrationsPage() {
             .then((r) => r.ok ? r.json() : null)
             .then((d) => d?.lastSync && setLastSync(d.lastSync))
             .catch(() => {});
-
-        fetch('/api/rules')
-            .then((r) => r.json())
-            .then((data) => { setRules(Array.isArray(data) ? data : []); })
-            .finally(() => setRulesLoading(false));
 
         fetch('/api/integrations/github/repos')
             .then((r) => r.json())
@@ -262,93 +219,6 @@ export default function IntegrationsPage() {
         setJiraProjectKeys(updated.join(','));
     };
 
-    // ── Payroll CSV ───────────────────────────────────────────────────────────
-    const processCsv = async (text: string) => {
-        setUploading(true);
-        setUploadResult(null);
-        try {
-            const lines = text.trim().split('\n');
-            const headers = lines[0].split(',').map((h) => h.trim().toLowerCase());
-            const data = lines.slice(1).map((line) => {
-                const values = line.split(',').map((v) => v.trim());
-                const row: Record<string, string> = {};
-                headers.forEach((h, i) => { row[h] = values[i] || ''; });
-                return row;
-            });
-            const res = await fetch('/api/integrations/payroll-upload', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ data }),
-            });
-            const result = await res.json();
-            setUploadResult(`✓ ${result.message}`);
-        } catch {
-            setUploadResult('✗ Upload failed');
-        } finally {
-            setUploading(false);
-        }
-    };
-
-    const handleFileUpload = async (file: File) => {
-        const text = await file.text();
-        await processCsv(text);
-    };
-
-    const onDrop = useCallback(async (e: React.DragEvent) => {
-        e.preventDefault();
-        setDragging(false);
-        const file = e.dataTransfer.files[0];
-        if (file) await handleFileUpload(file);
-    }, []); // eslint-disable-line
-
-    // ── Rules ─────────────────────────────────────────────────────────────────
-    const saveRules = async () => {
-        setRulesSaving(true);
-        setRulesSaved(false);
-        try {
-            const ranked = rules.map((r, i) => ({ ...r, priority: i + 1 }));
-            const res = await fetch('/api/rules', {
-                method: 'PUT',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(ranked),
-            });
-            if (!res.ok) {
-                const body = await res.json().catch(() => ({}));
-                alert(`Failed to save rules: ${body?.error || res.statusText}`);
-                return;
-            }
-            setRules(ranked);
-            setRulesSaved(true);
-            setTimeout(() => setRulesSaved(false), 2000);
-        } finally {
-            setRulesSaving(false);
-        }
-    };
-
-    const resetRules = async () => {
-        setRulesLoading(true);
-        const data = await fetch('/api/rules', { method: 'DELETE' }).then((r) => r.json());
-        setRules(Array.isArray(data) ? data : []);
-        setRulesLoading(false);
-    };
-
-    const addRule = () => {
-        const updated = [...rules, { ...newRule, priority: rules.length + 1 }];
-        setRules(updated);
-    };
-
-    const removeRule = (index: number) => {
-        setRules(rules.filter((_, i) => i !== index));
-    };
-
-    const moveRule = (index: number, dir: -1 | 1) => {
-        const next = [...rules];
-        const target = index + dir;
-        if (target < 0 || target >= next.length) return;
-        [next[index], next[target]] = [next[target], next[index]];
-        setRules(next);
-    };
-
     // ── GitHub ────────────────────────────────────────────────────────────────
     const loadGhEvents = async (filter: string) => {
         const url = filter === 'ALL' ? '/api/integrations/github/events' : `/api/integrations/github/events?classification=${filter}`;
@@ -442,11 +312,11 @@ export default function IntegrationsPage() {
             </div>
             <div className="mb-8">
                 <h1 className="section-header">Integrations</h1>
-                <p className="section-subtext">Data ingestion from Jira, payroll systems, GitHub, and classification rules</p>
+                <p className="section-subtext">Data ingestion from Jira, payroll systems, and GitHub</p>
             </div>
 
             {/* Top row: Jira + Payroll */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+            <div className="grid grid-cols-1 gap-6 mb-6">
                 {/* Jira Integration */}
                 <div className="glass-card p-6" style={{ gridColumn: 'span 2' }}>
                     {/* Header */}
@@ -853,69 +723,6 @@ export default function IntegrationsPage() {
                     </div>
                 </div>
 
-                {/* Payroll Upload */}
-                <div className="glass-card p-6">
-                    <div className="flex items-center gap-3 mb-5">
-                        <div className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ background: '#EBF5EF' }}>
-                            <Upload className="w-5 h-5" style={{ color: '#21944E' }} />
-                        </div>
-                        <div>
-                            <h2 className="text-sm font-semibold" style={{ color: '#3F4450' }}>Payroll Upload</h2>
-                            <p className="text-xs" style={{ color: '#A4A9B6' }}>Update salaries via CSV file upload</p>
-                        </div>
-                    </div>
-
-                    <div
-                        className="rounded-xl border-2 border-dashed flex flex-col items-center justify-center gap-2 mb-4 transition-all"
-                        style={{
-                            borderColor: dragging ? '#21944E' : '#E2E4E9',
-                            background: dragging ? '#EBF5EF' : '#F6F6F9',
-                            minHeight: 100,
-                            cursor: 'pointer',
-                        }}
-                        onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
-                        onDragLeave={() => setDragging(false)}
-                        onDrop={onDrop}
-                        onClick={() => fileInputRef.current?.click()}
-                    >
-                        <Upload className="w-6 h-6" style={{ color: dragging ? '#21944E' : '#A4A9B6' }} />
-                        <p className="text-xs font-medium" style={{ color: '#717684' }}>
-                            {dragging ? 'Drop to upload' : 'Drag & drop CSV or click to browse'}
-                        </p>
-                        <p className="text-[10px]" style={{ color: '#A4A9B6' }}>email, monthlySalary, stockCompAllocation</p>
-                        <input
-                            ref={fileInputRef}
-                            type="file"
-                            accept=".csv"
-                            className="hidden"
-                            onChange={async (e) => {
-                                const file = e.target.files?.[0];
-                                if (file) await handleFileUpload(file);
-                            }}
-                        />
-                    </div>
-
-                    <div className="rounded-xl p-3 mb-4" style={{ background: '#FFF5F5', border: '1px solid rgba(250,67,56,0.15)' }}>
-                        <div className="flex items-start gap-2">
-                            <AlertCircle className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" style={{ color: '#FA4338' }} />
-                            <p className="text-xs" style={{ color: '#717684' }}>
-                                Must include <span className="font-medium" style={{ color: '#3F4450' }}>email</span> to match developers.
-                            </p>
-                        </div>
-                    </div>
-
-                    {uploading && (
-                        <div className="flex items-center gap-2 text-sm" style={{ color: '#A4A9B6' }}>
-                            <Upload className="w-4 h-4 animate-bounce" /> Processing...
-                        </div>
-                    )}
-                    {uploadResult && (
-                        <div className="flex items-center gap-2 text-sm">
-                            <CheckCircle className="w-4 h-4" style={{ color: '#21944E' }} />
-                            <span style={{ color: '#21944E' }}>{uploadResult}</span>
-                        </div>
-                    )}
-                </div>
             </div>
 
             {/* GitHub Integration */}
@@ -1107,138 +914,6 @@ export default function IntegrationsPage() {
                 </div>
             </div>
 
-            {/* Classification Rule Engine */}
-            <div className="glass-card p-6">
-                <div className="flex items-center justify-between mb-5">
-                    <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ background: '#F5F3FF' }}>
-                            <ListFilter className="w-5 h-5" style={{ color: '#4141A2' }} />
-                        </div>
-                        <div>
-                            <h2 className="text-sm font-semibold" style={{ color: '#3F4450' }}>Classification Rules</h2>
-                            <p className="text-xs" style={{ color: '#A4A9B6' }}>Priority-ordered rules that determine how each ticket is classified</p>
-                        </div>
-                    </div>
-                    <div className="flex items-center gap-2">
-                        <button onClick={resetRules} className="btn-ghost text-xs" style={{ color: '#A4A9B6' }}>
-                            <RotateCcw className="w-3.5 h-3.5" /> Reset to Defaults
-                        </button>
-                        <button onClick={saveRules} disabled={rulesSaving} className="btn-primary">
-                            {rulesSaved ? <><CheckCircle className="w-4 h-4" /> Saved</> : 'Save Rules'}
-                        </button>
-                    </div>
-                </div>
-
-                <div className="rounded-xl p-3 mb-5" style={{ background: '#F5F3FF', border: '1px solid rgba(65,65,162,0.15)' }}>
-                    <p className="text-xs" style={{ color: '#717684' }}>
-                        Rules are evaluated in priority order (top to bottom). The <strong>first matching rule</strong> wins. Unmatched tickets default to <span className="font-medium" style={{ color: '#FA4338' }}>EXPENSE</span>.
-                    </p>
-                </div>
-
-                {rulesLoading ? (
-                    <div className="flex items-center justify-center py-8">
-                        <div className="w-6 h-6 border-2 border-t-transparent rounded-full animate-spin" style={{ borderColor: 'var(--envoy-red)', borderTopColor: 'transparent' }} />
-                    </div>
-                ) : (
-                    <div className="rounded-xl border overflow-hidden mb-5" style={{ borderColor: '#E2E4E9' }}>
-                        <table className="w-full text-xs">
-                            <thead>
-                                <tr style={{ background: '#F6F6F9', borderBottom: '2px solid #E2E4E9' }}>
-                                    <th className="px-3 py-2.5 text-left w-8" style={{ color: '#A4A9B6' }}>#</th>
-                                    <th className="px-3 py-2.5 text-left" style={{ color: '#A4A9B6' }}>ISSUE TYPE</th>
-                                    <th className="px-3 py-2.5 text-left" style={{ color: '#A4A9B6' }}>PROJECT STATUS</th>
-                                    <th className="px-3 py-2.5 text-left" style={{ color: '#A4A9B6' }}>CAPITALIZABLE</th>
-                                    <th className="px-3 py-2.5 text-left" style={{ color: '#A4A9B6' }}>ACTION</th>
-                                    <th className="px-3 py-2.5 text-right" style={{ color: '#A4A9B6' }}>REORDER</th>
-                                    <th className="px-3 py-2.5 w-8" />
-                                </tr>
-                            </thead>
-                            <tbody>
-                                {rules.map((rule, i) => {
-                                    const badge = actionBadge(rule.action);
-                                    return (
-                                        <tr key={i} style={{ borderBottom: '1px solid #E2E4E9' }}>
-                                            <td className="px-3 py-3">
-                                                <div className="flex items-center gap-1.5">
-                                                    <GripVertical className="w-3.5 h-3.5" style={{ color: '#D3D5DB' }} />
-                                                    <span className="font-semibold tabular-nums" style={{ color: '#A4A9B6' }}>{i + 1}</span>
-                                                </div>
-                                            </td>
-                                            <td className="px-3 py-3">
-                                                <span className="badge" style={{ background: '#F6F6F9', color: '#3F4450', fontFamily: 'monospace' }}>{rule.issueType}</span>
-                                            </td>
-                                            <td className="px-3 py-3">
-                                                <span className="badge" style={{ background: '#F6F6F9', color: '#3F4450' }}>{rule.projectStatus}</span>
-                                            </td>
-                                            <td className="px-3 py-3" style={{ color: '#717684' }}>
-                                                {rule.projectCapitalizable === null ? 'Any' : rule.projectCapitalizable ? 'Yes' : 'No'}
-                                            </td>
-                                            <td className="px-3 py-3">
-                                                <span className="badge font-semibold" style={{ background: badge.bg, color: badge.color }}>{rule.action}</span>
-                                            </td>
-                                            <td className="px-3 py-3 text-right">
-                                                <div className="flex items-center justify-end gap-0.5">
-                                                    <button onClick={() => moveRule(i, -1)} disabled={i === 0} className="p-1 rounded hover:bg-gray-100 disabled:opacity-30">
-                                                        <ArrowUp className="w-3 h-3" style={{ color: '#717684' }} />
-                                                    </button>
-                                                    <button onClick={() => moveRule(i, 1)} disabled={i === rules.length - 1} className="p-1 rounded hover:bg-gray-100 disabled:opacity-30">
-                                                        <ArrowDown className="w-3 h-3" style={{ color: '#717684' }} />
-                                                    </button>
-                                                </div>
-                                            </td>
-                                            <td className="px-3 py-3">
-                                                <button onClick={() => removeRule(i)} className="p-1 rounded hover:bg-red-50">
-                                                    <Trash2 className="w-3.5 h-3.5" style={{ color: '#FA4338' }} />
-                                                </button>
-                                            </td>
-                                        </tr>
-                                    );
-                                })}
-                            </tbody>
-                        </table>
-                    </div>
-                )}
-
-                {/* Add Rule Form */}
-                <div className="rounded-xl border p-4" style={{ borderColor: '#E2E4E9', background: '#F6F6F9' }}>
-                    <p className="text-xs font-semibold mb-3" style={{ color: '#3F4450' }}>Add New Rule</p>
-                    <div className="flex flex-wrap items-end gap-3">
-                        <div>
-                            <label className="form-label" style={{ fontSize: 10 }}>Issue Type</label>
-                            <select value={newRule.issueType} onChange={(e) => setNewRule({ ...newRule, issueType: e.target.value })} className="form-select" style={{ width: 110 }}>
-                                {ISSUE_TYPES.map((t) => <option key={t} value={t}>{t}</option>)}
-                            </select>
-                        </div>
-                        <div>
-                            <label className="form-label" style={{ fontSize: 10 }}>Project Status</label>
-                            <select value={newRule.projectStatus} onChange={(e) => setNewRule({ ...newRule, projectStatus: e.target.value })} className="form-select" style={{ width: 120 }}>
-                                {PROJECT_STATUSES.map((s) => <option key={s} value={s}>{s}</option>)}
-                            </select>
-                        </div>
-                        <div>
-                            <label className="form-label" style={{ fontSize: 10 }}>Capitalizable?</label>
-                            <select
-                                value={newRule.projectCapitalizable === null ? 'null' : newRule.projectCapitalizable ? 'true' : 'false'}
-                                onChange={(e) => setNewRule({ ...newRule, projectCapitalizable: e.target.value === 'null' ? null : e.target.value === 'true' })}
-                                className="form-select"
-                                style={{ width: 140 }}
-                            >
-                                {CAP_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                            </select>
-                        </div>
-                        <div>
-                            <label className="form-label" style={{ fontSize: 10 }}>Action</label>
-                            <select value={newRule.action} onChange={(e) => setNewRule({ ...newRule, action: e.target.value })} className="form-select" style={{ width: 130 }}>
-                                <option value="CAPITALIZE">CAPITALIZE</option>
-                                <option value="EXPENSE">EXPENSE</option>
-                            </select>
-                        </div>
-                        <button onClick={addRule} className="btn-primary">
-                            <Plus className="w-4 h-4" /> Add Rule
-                        </button>
-                    </div>
-                </div>
-            </div>
         </div>
     );
 }
