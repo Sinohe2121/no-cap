@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { BookOpen, Calculator, FileDown, Search, X, DollarSign, TrendingDown, ClipboardList, ChevronDown, ChevronRight, Lock, Unlock, ArrowLeft, AlertTriangle, Hexagon, Square, Octagon, Triangle, Circle, Diamond, Loader2 } from 'lucide-react';
+import { BookOpen, Calculator, FileDown, Search, X, DollarSign, TrendingDown, ClipboardList, ChevronDown, ChevronRight, Lock, Unlock, ArrowLeft, AlertTriangle, Hexagon, Square, Octagon, Triangle, Circle, Diamond, Loader2, CheckCircle2 } from 'lucide-react';
 import { JiraTicketLink } from '@/components/JiraTicketPanel';
 
 interface Period {
@@ -19,6 +19,13 @@ interface Period {
     totalExpensedTasks?: number;
     totalAdjustment?: number;
     controlDelta?: number;
+    // Close-control trail
+    generatedBy?: string | null;
+    generatedAt?: string | null;
+    reviewedBy?: string | null;
+    reviewedAt?: string | null;
+    lockedBy?: string | null;
+    lockedAt?: string | null;
     journalEntryCount: number;
     journalEntries: JournalEntry[];
     entriesLoaded?: boolean;
@@ -139,6 +146,8 @@ export default function JournalEntriesPage() {
     const [lockingPeriodId, setLockingPeriodId] = useState<string | null>(null);
     const [showRegenConfirm, setShowRegenConfirm] = useState(false);
     const [varianceData, setVarianceData] = useState<VarianceData | null>(null);
+    const [openChecklists, setOpenChecklists] = useState<Set<string>>(new Set());
+    const [checklists, setChecklists] = useState<Record<string, any>>({});
 
     const hasJournalEntries = (period: Period) => period.journalEntryCount > 0 || period.journalEntries.length > 0;
 
@@ -201,25 +210,44 @@ export default function JournalEntriesPage() {
 
     const TYPE_ORDER = ['CAPITALIZATION', 'EXPENSE_BUG', 'EXPENSE_TASK', 'EXPENSE', 'ADJUSTMENT', 'AMORTIZATION'];
 
-    const togglePeriodStatus = async (period: Period) => {
-        const newStatus = period.status === 'OPEN' ? 'CLOSED' : 'OPEN';
+    // Review / Lock / Reopen via the periodControl mutation — the Lambda
+    // captures the caller's identity, enforces maker-checker (reviewer must
+    // differ from generator; lock requires a completed review), and appends
+    // an immutable ControlEvent.
+    const controlAction = async (period: Period, action: 'REVIEW' | 'LOCK' | 'REOPEN') => {
         setLockingPeriodId(period.id);
         try {
-            const res = await fetch('/api/accounting', {
-                method: 'PATCH',
+            const res = await fetch('/api/accounting/control', {
+                method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ periodId: period.id, status: newStatus }),
+                body: JSON.stringify({ action, month: period.month, year: period.year }),
             });
-            // Only reflect the new status if the write actually succeeded — a
-            // silently-failed Lock would show CLOSED while the period stays OPEN.
+            const data = await res.json().catch(() => ({}));
             if (!res.ok) {
-                alert(`Could not ${newStatus === 'CLOSED' ? 'lock' : 'reopen'} the period — please retry.`);
+                alert(data.error || `${action} failed — please retry.`);
                 return;
             }
-            setPeriods((prev) => prev.map((p) => p.id === period.id ? { ...p, status: newStatus } : p));
+            loadPeriods();
+            setChecklists((prev) => { const n = { ...prev }; delete n[period.id]; return n; });
         } finally {
             setLockingPeriodId(null);
         }
+    };
+
+    const loadChecklist = async (period: Period) => {
+        const res = await fetch(`/api/accounting/checklist?month=${period.month}&year=${period.year}`);
+        if (!res.ok) return;
+        const data = await res.json();
+        setChecklists((prev) => ({ ...prev, [period.id]: data }));
+    };
+
+    const toggleChecklist = (period: Period) => {
+        setOpenChecklists((prev) => {
+            const next = new Set(prev);
+            if (next.has(period.id)) next.delete(period.id);
+            else { next.add(period.id); if (!checklists[period.id]) loadChecklist(period); }
+            return next;
+        });
     };
 
     const downloadCsv = async (month: number, year: number) => {
@@ -557,19 +585,103 @@ export default function JournalEntriesPage() {
                                         <FileDown className="w-3.5 h-3.5" /> Download CSV
                                     </button>
                                     <button
-                                        onClick={() => togglePeriodStatus(period)}
-                                        disabled={lockingPeriodId === period.id}
+                                        onClick={() => toggleChecklist(period)}
                                         className="btn-ghost text-xs"
-                                        style={{ marginLeft: 4, color: period.status === 'OPEN' ? '#FA4338' : '#21944E' }}
-                                        title={period.status === 'OPEN' ? 'Lock this period' : 'Reopen this period'}
+                                        style={{ marginLeft: 4 }}
+                                        title="Close checklist & evidence log"
                                     >
-                                        {period.status === 'OPEN'
-                                            ? <><Lock className="w-3.5 h-3.5" /> Lock</>
-                                            : <><Unlock className="w-3.5 h-3.5" /> Reopen</>
-                                        }
+                                        <ClipboardList className="w-3.5 h-3.5" /> Close Controls
                                     </button>
+                                    {period.status === 'OPEN' && period.generatedAt && !period.reviewedAt && (
+                                        <button
+                                            onClick={() => controlAction(period, 'REVIEW')}
+                                            disabled={lockingPeriodId === period.id}
+                                            className="btn-ghost text-xs"
+                                            style={{ marginLeft: 4, color: '#4141A2' }}
+                                            title="Sign off on the generated entries (must be a different user than the generator)"
+                                        >
+                                            <CheckCircle2 className="w-3.5 h-3.5" /> Review
+                                        </button>
+                                    )}
+                                    {period.status === 'OPEN' && (
+                                        <button
+                                            onClick={() => controlAction(period, 'LOCK')}
+                                            disabled={lockingPeriodId === period.id || !period.reviewedAt}
+                                            className="btn-ghost text-xs"
+                                            style={{ marginLeft: 4, color: period.reviewedAt ? '#FA4338' : '#A4A9B6' }}
+                                            title={period.reviewedAt ? 'Lock this period' : 'A second user must review the entries before locking'}
+                                        >
+                                            <Lock className="w-3.5 h-3.5" /> Lock
+                                        </button>
+                                    )}
+                                    {period.status === 'CLOSED' && (
+                                        <button
+                                            onClick={() => controlAction(period, 'REOPEN')}
+                                            disabled={lockingPeriodId === period.id}
+                                            className="btn-ghost text-xs"
+                                            style={{ marginLeft: 4, color: '#21944E' }}
+                                            title="Reopen this period (clears the review — re-review required before re-locking)"
+                                        >
+                                            <Unlock className="w-3.5 h-3.5" /> Reopen
+                                        </button>
+                                    )}
                                 </div>
                             </div>
+
+                            {/* Close checklist + evidence log */}
+                            {openChecklists.has(period.id) && (
+                                <div className="rounded-xl p-4 mt-3 mb-1" style={{ background: '#F6F6F9', border: '1px solid #E2E4E9' }}>
+                                    {!checklists[period.id] ? (
+                                        <p className="text-xs" style={{ color: '#A4A9B6' }}>Loading checklist…</p>
+                                    ) : (
+                                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                                            <div>
+                                                <p className="text-xs font-semibold mb-2" style={{ color: '#3F4450' }}>Close Checklist</p>
+                                                {([
+                                                    ['payrollImported', '1. Payroll imported'],
+                                                    ['ticketsImported', '2. Jira tickets imported'],
+                                                    ['unmatchedResolved', '3. Unmatched tickets resolved'],
+                                                    ['entriesGenerated', '4. Journal entries generated'],
+                                                    ['reviewed', '5. Reviewed (second user)'],
+                                                    ['locked', '6. Period locked'],
+                                                ] as const).map(([key, label]) => {
+                                                    const step = checklists[period.id].steps[key];
+                                                    return (
+                                                        <div key={key} className="flex items-start gap-2 py-1">
+                                                            {step.done
+                                                                ? <CheckCircle2 className="w-4 h-4 flex-shrink-0" style={{ color: '#21944E' }} />
+                                                                : <Circle className="w-4 h-4 flex-shrink-0" style={{ color: '#D3D5DB' }} />}
+                                                            <div className="min-w-0">
+                                                                <p className="text-xs font-medium" style={{ color: step.done ? '#3F4450' : '#717684' }}>{label}</p>
+                                                                <p className="text-[10px]" style={{ color: '#A4A9B6' }}>
+                                                                    {step.by ? `${step.by} · ${step.at ? new Date(step.at).toLocaleString() : ''}` : step.detail ?? (step.done ? 'Done' : 'Pending')}
+                                                                </p>
+                                                            </div>
+                                                        </div>
+                                                    );
+                                                })}
+                                            </div>
+                                            <div>
+                                                <p className="text-xs font-semibold mb-2" style={{ color: '#3F4450' }}>Evidence Log</p>
+                                                {checklists[period.id].events.length === 0 ? (
+                                                    <p className="text-xs" style={{ color: '#A4A9B6' }}>No control events yet.</p>
+                                                ) : (
+                                                    <div className="max-h-44 overflow-y-auto pr-1">
+                                                        {checklists[period.id].events.map((ev: any, i: number) => (
+                                                            <div key={i} className="py-1" style={{ borderBottom: '1px solid #E2E4E9' }}>
+                                                                <p className="text-xs" style={{ color: '#3F4450' }}>
+                                                                    <span className="font-semibold">{ev.action}</span> · {ev.actor} · <span style={{ color: '#A4A9B6' }}>{ev.at ? new Date(ev.at).toLocaleString() : ''}</span>
+                                                                </p>
+                                                                {ev.detail && <p className="text-[10px]" style={{ color: '#717684' }}>{ev.detail}</p>}
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                )}
+                                            </div>
+                                        </div>
+                                    )}
+                                </div>
+                            )}
 
                             {/* Control tie-out banner: only shown when control data is available */}
                             {!collapsedPeriods.has(period.id) && period.totalFullyLoadedPayroll !== undefined && (
