@@ -505,6 +505,10 @@ const routes: Route[] = [
   // ── Admin: User registry + roles + GlobalConfig (provisioning) ──
   { method: "GET", re: /^\/api\/admin$/, handler: async () => getAdmin() },
   { method: "PUT", re: /^\/api\/admin$/, handler: async ({ body }) => putAdmin(body) },
+  // Logic Flow page's node editor PUTs here with {type:'config', key, value,
+  // label} — same shape putAdmin's config branch handles. (The source app had
+  // no such route; the editor silently failed there.)
+  { method: "PUT", re: /^\/api\/admin\/config$/, handler: async ({ body }) => putAdmin(body) },
   { method: "POST", re: /^\/api\/admin$/, handler: async ({ body }) => postAdmin(body) },
 
   // ── Dashboard aggregation (client-side, ported from /api/dashboard) ──
@@ -631,6 +635,11 @@ const routes: Route[] = [
     re: /^\/api\/projects$/,
     handler: async ({ body }) => {
       const epicKey = body.epicKey || `LEGACY-${String(Math.floor(performance.now())).slice(-5)}`;
+      // Logic Matrix: when the form doesn't specify a life, use the configured
+      // default rather than the model's hard-coded 36.
+      const defaultAmortLife = body.amortizationMonths == null
+        ? parseInt((await findGlobalConfig("DEFAULT_AMORTIZATION_LIFE"))?.value ?? "36", 10) || 36
+        : null;
       const project = (
         await client.models.Project.create({
           name: body.name,
@@ -638,7 +647,7 @@ const routes: Route[] = [
           epicKey,
           status: body.status,
           isCapitalizable: body.isCapitalizable,
-          amortizationMonths: body.amortizationMonths,
+          amortizationMonths: body.amortizationMonths ?? defaultAmortLife,
           startDate: body.startDate ? new Date(body.startDate).toISOString() : null,
           launchDate: body.launchDate ? new Date(body.launchDate).toISOString() : null,
           startingBalance: body.startingBalance,

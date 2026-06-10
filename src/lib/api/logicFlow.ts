@@ -6,15 +6,19 @@
 import { client, listAll, configValue, isTicketActiveInPeriod, formatPeriodLabel } from "./_shared";
 
 export async function logicFlow(): Promise<any> {
-  const [standardRaw, rulesRaw, amortRaw, periods] = await Promise.all([
+  // DEFAULT_AMORTIZATION_LIFE is the Logic Matrix key (admin page + engines).
+  // DEFAULT_AMORT_MONTHS is the legacy key this page's editor used to write —
+  // read it as a fallback so an old edit isn't lost, but the canonical key wins.
+  const [standardRaw, rulesRaw, amortRaw, legacyAmortRaw, periods] = await Promise.all([
     configValue("ACCOUNTING_STANDARD"),
     configValue("classification_rules"),
+    configValue("DEFAULT_AMORTIZATION_LIFE"),
     configValue("DEFAULT_AMORT_MONTHS"),
     listAll(client.models.AccountingPeriod),
   ]);
   const accountingStandard = standardRaw || "ASC_350_40";
   const rules = rulesRaw ? (() => { try { return JSON.parse(rulesRaw); } catch { return DEFAULT_RULES; } })() : DEFAULT_RULES;
-  const defaultUsefulLife = amortRaw ? parseInt(amortRaw, 10) : 36;
+  const defaultUsefulLife = parseInt(amortRaw ?? legacyAmortRaw ?? "36", 10) || 36;
 
   let stats = { totalTicketsThisPeriod: 0, capitalizedTickets: 0, expensedTickets: 0, amortizingTickets: 0, allocatedAmount: 0, expensedAmount: 0, amortizationAmount: 0 };
   const latestPeriod = [...periods].sort((a, b) => b.year - a.year || b.month - a.month)[0];
@@ -54,7 +58,7 @@ export async function logicFlow(): Promise<any> {
     { id: "check_resolved", type: "decision", label: "Is Ticket Resolved?", description: "Amortization can only begin after the ticket's work is complete (resolution date set)", phase: "amortization", editable: false, yesTarget: "check_project_live", noTarget: "hold_on_bs" },
     { id: "check_project_live", type: "decision", label: "Is Project LIVE?", description: "Amortization starts only when the project has gone live. If the ticket is resolved but the project isn't live yet, the capitalized amount sits on the balance sheet.", phase: "amortization", editable: false, yesTarget: "amortize", noTarget: "hold_on_bs" },
     { id: "hold_on_bs", type: "outcome", label: "Hold on Balance Sheet", description: "Capitalized cost remains as a WIP asset until both conditions are met", phase: "amortization", editable: false },
-    { id: "amortize", type: "process", label: "Amortize — Straight Line", description: `Capitalized cost is amortized over ${defaultUsefulLife} months starting the month after the ticket is resolved`, phase: "amortization", editable: true, configKey: "DEFAULT_AMORT_MONTHS", currentValue: String(defaultUsefulLife), options: [{ label: "24 months", value: "24" }, { label: "36 months", value: "36" }, { label: "48 months", value: "48" }, { label: "60 months", value: "60" }], nextTarget: "outcome_amortized", stats: { ticketCount: stats.amortizingTickets, dollarAmount: stats.amortizationAmount } },
+    { id: "amortize", type: "process", label: "Amortize — Straight Line", description: `Capitalized cost is amortized over ${defaultUsefulLife} months starting the month after the ticket is resolved`, phase: "amortization", editable: true, configKey: "DEFAULT_AMORTIZATION_LIFE", currentValue: String(defaultUsefulLife), options: [{ label: "24 months", value: "24" }, { label: "36 months", value: "36" }, { label: "48 months", value: "48" }, { label: "60 months", value: "60" }], nextTarget: "outcome_amortized", stats: { ticketCount: stats.amortizingTickets, dollarAmount: stats.amortizationAmount } },
     { id: "outcome_amortized", type: "outcome", label: "AMORTIZATION EXPENSE", description: "Monthly amortization charge recognized on the income statement; accumulated amortization reduces the asset on the balance sheet", phase: "amortization", editable: false, stats: { ticketCount: stats.amortizingTickets, dollarAmount: stats.amortizationAmount } },
   ];
 

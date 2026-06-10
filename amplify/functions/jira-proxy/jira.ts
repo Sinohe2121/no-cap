@@ -831,10 +831,14 @@ export async function importTickets(client: any, params: ImportParams): Promise<
   const allProjectsNow = await listAll(client.models.Project);
   const existingEpicKeys = new Set(allProjectsNow.map((p: any) => String(p.epicKey).toUpperCase()));
   const createdProjects: { id: string; epicKey: string }[] = [];
+  // Logic Matrix: auto-created projects take the configured default
+  // amortization life rather than a hard-coded 36.
+  const importCfg = await loadConfig(client);
+  const defaultAmortLife = parseInt(importCfg.DEFAULT_AMORTIZATION_LIFE ?? "36", 10) || 36;
   for (const [epicKey, projectName] of Array.from(missingProjectKeys.entries())) {
     if (!existingEpicKeys.has(epicKey)) {
       const res: any = await client.models.Project.create({
-        name: projectName, epicKey, status: "PLANNING", isCapitalizable: true, amortizationMonths: 36,
+        name: projectName, epicKey, status: "PLANNING", isCapitalizable: true, amortizationMonths: defaultAmortLife,
       });
       if (res?.data) createdProjects.push({ id: res.data.id, epicKey: res.data.epicKey });
       else console.error(`auto-create project ${epicKey} failed:`, res?.errors?.map((e: any) => e?.message).join("; "));

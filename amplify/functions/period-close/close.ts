@@ -147,9 +147,16 @@ export async function closePeriod(client: any, month: number, year: number): Pro
   const allProjects = await listAll(m.Project);
   const projectMap = new Map(allProjects.map((p: any) => [p.id, p]));
   const projectNameMap = new Map(allProjects.map((p: any) => [p.id, p.name]));
-  const projectAmortMap = new Map(allProjects.map((p: any) => [p.id, p.amortizationMonths ?? 36]));
   const rules = await loadRules(client);
   const capitalizableStatuses = await loadCapStatuses(client);
+  // Logic Matrix variables (admin → accounting standard):
+  //  • CAPITALIZATION_THRESHOLD — minimum period capitalizable cost per project;
+  //    below it the amount is EXPENSED instead (0 = gate off).
+  //  • DEFAULT_AMORTIZATION_LIFE — fallback amortization months wherever a
+  //    project/ticket has no explicit value.
+  const capThreshold = parseFloat((await configVal(client, "CAPITALIZATION_THRESHOLD")) ?? "0") || 0;
+  const defaultAmortLife = parseInt((await configVal(client, "DEFAULT_AMORTIZATION_LIFE")) ?? "36", 10) || 36;
+  const projectAmortMap = new Map(allProjects.map((p: any) => [p.id, p.amortizationMonths ?? defaultAmortLife]));
 
   const periodLabel = allImports.filter((i: any) => { const d = new Date(i.payDate); return d >= startDate && d <= endDate; })[0]?.label ?? formatPeriodLabel(month, year);
   const periodTickets = allTicketsRaw.filter((t: any) => t.projectId && allProjectIds.includes(t.projectId) && ticketActive(t, periodLabel));
@@ -168,7 +175,16 @@ export async function closePeriod(client: any, month: number, year: number): Pro
   const projInc: Record<string, number> = {};
   for (const [projectId, amount] of Object.entries(projectCaps)) {
     if (projectId === UNALLOCATED_KEY) continue;
-    const entry = (await m.JournalEntry.create({ entryType: ENTRY_TYPES.CAPITALIZATION, debitAccount: ACCOUNTS.WIP_SOFTWARE, creditAccount: ACCOUNTS.RD_SALARIES, amount, description: `Capitalize ${projectNameMap.get(projectId) ?? projectId} development costs`, periodId: period.id, projectId })).data;
+    // CAPITALIZATION_THRESHOLD gate: a project whose capitalizable cost for the
+    // period is under the configured minimum is EXPENSED instead — proper
+    // expense JE with the same per-ticket audit trails, but no WIP rollup, no
+    // ticket allocation, and no amortization clock.
+    const belowThreshold = capThreshold > 0 && amount < capThreshold;
+    const entry = (await m.JournalEntry.create(
+      belowThreshold
+        ? { entryType: ENTRY_TYPES.EXPENSE_TASK, debitAccount: ACCOUNTS.RD_EXPENSE_SOFTWARE, creditAccount: ACCOUNTS.ACCRUED_PAYROLL, amount, description: `Below capitalization threshold ($${capThreshold}) — ${projectNameMap.get(projectId) ?? projectId}`, periodId: period.id, projectId }
+        : { entryType: ENTRY_TYPES.CAPITALIZATION, debitAccount: ACCOUNTS.WIP_SOFTWARE, creditAccount: ACCOUNTS.RD_SALARIES, amount, description: `Capitalize ${projectNameMap.get(projectId) ?? projectId} development costs`, periodId: period.id, projectId },
+    )).data;
     for (const r of costResults) {
       const proj = r.projectBreakdown.find((p) => p.projectId === projectId && p.isCapitalizable && p.amount > 0);
       if (!proj) continue;
@@ -178,10 +194,15 @@ export async function closePeriod(client: any, month: number, year: number): Pro
       for (const ticket of capTickets) {
         const alloc = localPoints > 0 ? proj.amount * (appliedSP(ticket) / localPoints) : 0;
         pendingAudits.push({ journalEntryId: entry.id, jiraTicketId: ticket.id, developerName: r.developerName, ticketId: ticket.ticketId, allocatedAmount: alloc });
-        ticketUpdates.push({ id: ticket.id, allocation: alloc, amortMonths: projectAmortMap.get(projectId) ?? 36, firstCap: !ticket.firstCapitalizedDate });
+        if (!belowThreshold) ticketUpdates.push({ id: ticket.id, allocation: alloc, amortMonths: projectAmortMap.get(projectId) ?? defaultAmortLife, firstCap: !ticket.firstCapitalizedDate });
       }
     }
-    projInc[projectId] = (projInc[projectId] || 0) + amount;
+    if (belowThreshold) {
+      totalCapitalized -= amount;
+      totalExpensedTasks += amount;
+    } else {
+      projInc[projectId] = (projInc[projectId] || 0) + amount;
+    }
   }
   // apply ticket + project rollups (read-modify-write, parallel chunks)
   await inChunks(ticketUpdates, 40, async (u) => {
@@ -233,7 +254,7 @@ export async function closePeriod(client: any, month: number, year: number): Pro
     .filter((t: any) => classifyTicket(rules, t, t.project, capitalizableStatuses) === "CAPITALIZE");
   const projectAmortCharges: Record<string, { amount: number; projectName: string; ticketDetails: any[] }> = {};
   for (const ticket of amortTickets) {
-    const amort = calculateTicketAmortization(ticket.allocatedAmount, ticket.amortizationMonths ?? 36, new Date(ticket.resolutionDate), asOfDate);
+    const amort = calculateTicketAmortization(ticket.allocatedAmount, ticket.amortizationMonths ?? defaultAmortLife, new Date(ticket.resolutionDate), asOfDate);
     if (amort.currentPeriodCharge > 0) {
       const pid = ticket.projectId || "unknown";
       projectAmortCharges[pid] ??= { amount: 0, projectName: ticket.project?.name || pid, ticketDetails: [] };
@@ -255,7 +276,7 @@ export async function closePeriod(client: any, month: number, year: number): Pro
   const legacyProjects = allProjects.filter((p: any) => (p.startingBalance ?? 0) > 0 && p.launchDate && (p.amortizationMonths ?? 0) > 0);
   for (const project of legacyProjects) {
     if (projectAmortCharges[project.id]) continue;
-    const amort = calculateAmortization(project.accumulatedCost ?? 0, project.startingBalance ?? 0, project.startingAmortization ?? 0, project.amortizationMonths ?? 36, new Date(project.launchDate), asOfDate);
+    const amort = calculateAmortization(project.accumulatedCost ?? 0, project.startingBalance ?? 0, project.startingAmortization ?? 0, project.amortizationMonths ?? defaultAmortLife, new Date(project.launchDate), asOfDate);
     if (amort.currentPeriodCharge > 0) {
       totalAmortization += amort.currentPeriodCharge;
       await m.JournalEntry.create({ entryType: ENTRY_TYPES.AMORTIZATION, debitAccount: ACCOUNTS.AMORTIZATION_EXPENSE, creditAccount: ACCOUNTS.ACCUMULATED_AMORT, amount: amort.currentPeriodCharge, description: `Monthly amortization for ${project.name} (legacy asset)`, periodId: period.id, projectId: project.id });
