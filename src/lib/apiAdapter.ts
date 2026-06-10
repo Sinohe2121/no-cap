@@ -36,7 +36,7 @@ import { payrollRegisterImport, rosterCsv } from "./api/imports";
 import { getLogo, search, sbcRegister } from "./api/misc";
 import { getLlmConfig, postLlmConfig, deleteLlmConfig, llmModels } from "./api/adminLlm";
 import { engineeringHealth } from "./api/engineeringHealth";
-import { slugReport, portfolio, forecast, amortizationSchedule, budgetVsActuals, patchBudgetTarget, periodComparison } from "./api/reports";
+import { slugReport, portfolio, forecast, amortForecast, amortizationSchedule, budgetVsActuals, patchBudgetTarget, periodComparison } from "./api/reports";
 import { getJiraConfig, saveJiraConfig, getJiraLastSync, jiraProxy, jiraSyncFull, jiraPreviewFull, jiraImportFull } from "./api/jira";
 import { githubEvents, githubRepos, addGithubRepo, deleteGithubRepo, patchGithubRepo, githubSyncStatus } from "./api/github";
 import { logicFlow } from "./api/logicFlow";
@@ -539,6 +539,7 @@ const routes: Route[] = [
   // ── Reports (static report paths before the :slug dispatcher) ──
   { method: "GET", re: /^\/api\/reports\/portfolio$/, handler: async ({ query }) => portfolio(query) },
   { method: "GET", re: /^\/api\/reports\/forecast$/, handler: async () => forecast() },
+  { method: "GET", re: /^\/api\/reports\/amort-forecast$/, handler: async () => amortForecast() },
   { method: "GET", re: /^\/api\/reports\/amortization-schedule$/, handler: async ({ query }) => amortizationSchedule(query) },
   { method: "GET", re: /^\/api\/reports\/budget-vs-actuals$/, handler: async () => budgetVsActuals() },
   { method: "PATCH", re: /^\/api\/reports\/budget-vs-actuals$/, handler: async ({ body }) => patchBudgetTarget(body) },

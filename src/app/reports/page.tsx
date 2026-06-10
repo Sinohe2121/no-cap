@@ -5,7 +5,7 @@ import {
     BarChart2, TrendingUp, Calendar, DollarSign, Target,
     ChevronDown, ChevronUp, ChevronRight, Download, Edit2, Check, X,
 } from 'lucide-react';
-import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell } from 'recharts';
+import { BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer, Cell, ComposedChart, Line, LineChart } from 'recharts';
 import { usePeriod } from '@/context/PeriodContext';
 import { CHART_SEMANTIC } from '@/lib/chartColors';
 import AssetDrawer from '@/components/reports/AssetDrawer';
@@ -431,17 +431,27 @@ function AmortScheduleTab() {
 
 // ─── Tab: Forecast Mode ─────────────────────────────────────────────────────
 
+interface AmortForecastData {
+    startNbv: number;
+    runoff: { label: string; booked: number; legacy: number; wip: number; total: number; nbv: number }[];
+    trend: { label: string; capitalized: number; expensed: number; capRate: number }[];
+}
+
 function ForecastTab({ apiParams }: { apiParams: string }) {
     const [data, setData] = useState<{
         summary: { totalForecastCap: number; totalForecastRD: number; avgCapRate: number; basedOnPeriods: number };
         actuals: { label: string; totalCap: number; totalExpense: number; totalRD: number; isActual: boolean }[];
         forecast: ForecastMonth[];
     } | null>(null);
+    const [amort, setAmort] = useState<AmortForecastData | null>(null);
     const [loading, setLoading] = useState(true);
 
     useEffect(() => {
         setLoading(true);
-        fetch(`/api/reports/forecast?${apiParams}`).then((r) => r.ok ? r.json() : null).then(setData).finally(() => setLoading(false));
+        Promise.all([
+            fetch(`/api/reports/forecast?${apiParams}`).then((r) => r.ok ? r.json() : null),
+            fetch('/api/reports/amort-forecast').then((r) => r.ok ? r.json() : null),
+        ]).then(([f, a]) => { setData(f); setAmort(a); }).finally(() => setLoading(false));
     }, [apiParams]);
 
     if (loading) return <Spinner />;
@@ -502,6 +512,54 @@ function ForecastTab({ apiParams }: { apiParams: string }) {
                     </BarChart>
                 </ResponsiveContainer>
             </div>
+
+            {/* Amortization runoff waterfall: booked + legacy + WIP layers, NBV line */}
+            {amort && amort.runoff.some((r) => r.total > 0) && (
+                <div className="glass-card p-5 mb-6">
+                    <div className="flex items-center justify-between mb-4">
+                        <div>
+                            <p className="text-sm font-semibold" style={{ color: '#3F4450' }}>Amortization Runoff — Next 12 Months</p>
+                            <p className="text-xs" style={{ color: '#A4A9B6' }}>Projected from booked assets · open WIP assumed to start amortizing next month · starting NBV {fmt(amort.startNbv)}</p>
+                        </div>
+                        <div className="flex items-center gap-4 text-xs" style={{ color: '#A4A9B6' }}>
+                            <span className="flex items-center gap-1"><span className="w-3 h-3 rounded" style={{ background: '#4141A2', display: 'inline-block' }} /> Booked</span>
+                            <span className="flex items-center gap-1"><span className="w-3 h-3 rounded" style={{ background: '#8B8BD6', display: 'inline-block' }} /> Legacy</span>
+                            <span className="flex items-center gap-1"><span className="w-3 h-3 rounded" style={{ background: '#D3A236', display: 'inline-block' }} /> WIP (proj.)</span>
+                            <span className="flex items-center gap-1"><span className="w-3 h-0.5" style={{ background: '#21944E', display: 'inline-block' }} /> NBV</span>
+                        </div>
+                    </div>
+                    <ResponsiveContainer width="100%" height={240}>
+                        <ComposedChart data={amort.runoff} barSize={22}>
+                            <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#A4A9B6' }} axisLine={false} tickLine={false} />
+                            <YAxis yAxisId="charge" tickFormatter={(v) => `$${(v / 1000).toLocaleString()}k`} tick={{ fontSize: 11, fill: '#A4A9B6' }} axisLine={false} tickLine={false} />
+                            <YAxis yAxisId="nbv" orientation="right" tickFormatter={(v) => `$${(v / 1000).toLocaleString()}k`} tick={{ fontSize: 11, fill: '#21944E' }} axisLine={false} tickLine={false} />
+                            <Tooltip formatter={(v: number | undefined) => v !== undefined ? fmt(v) : '—'} cursor={{ fill: 'rgba(65,65,162,0.04)' }} />
+                            <Bar yAxisId="charge" dataKey="booked" name="Booked" stackId="a" fill="#4141A2" fillOpacity={0.85} />
+                            <Bar yAxisId="charge" dataKey="legacy" name="Legacy" stackId="a" fill="#8B8BD6" fillOpacity={0.85} />
+                            <Bar yAxisId="charge" dataKey="wip" name="WIP (projected)" stackId="a" fill="#D3A236" fillOpacity={0.6} radius={[4, 4, 0, 0]} />
+                            <Line yAxisId="nbv" type="monotone" dataKey="nbv" name="Net Book Value" stroke="#21944E" strokeWidth={2} dot={false} />
+                        </ComposedChart>
+                    </ResponsiveContainer>
+                </div>
+            )}
+
+            {/* Cap-rate trend from posted period rollups */}
+            {amort && amort.trend.length > 1 && (
+                <div className="glass-card p-5 mb-6">
+                    <div className="flex items-center justify-between mb-4">
+                        <p className="text-sm font-semibold" style={{ color: '#3F4450' }}>Capitalization Rate Trend</p>
+                        <p className="text-xs" style={{ color: '#A4A9B6' }}>Capitalized ÷ (capitalized + expensed) per posted period</p>
+                    </div>
+                    <ResponsiveContainer width="100%" height={180}>
+                        <LineChart data={amort.trend}>
+                            <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#A4A9B6' }} axisLine={false} tickLine={false} />
+                            <YAxis domain={[0, 1]} tickFormatter={(v) => `${Math.round(v * 100)}%`} tick={{ fontSize: 11, fill: '#A4A9B6' }} axisLine={false} tickLine={false} />
+                            <Tooltip formatter={(v: number | undefined) => v !== undefined ? `${(v * 100).toFixed(1)}%` : '—'} />
+                            <Line type="monotone" dataKey="capRate" name="Cap Rate" stroke="#4141A2" strokeWidth={2} dot={{ r: 3 }} />
+                        </LineChart>
+                    </ResponsiveContainer>
+                </div>
+            )}
 
             {/* Forecast table */}
             <div className="glass-card overflow-hidden">
