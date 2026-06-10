@@ -278,7 +278,7 @@ export async function syncTickets(client: any): Promise<any> {
               assigneeId: devId,
               projectId,
               epicKey: projectKey,
-              customFields: customFieldsObj,
+              customFields: toAWSJSON(customFieldsObj),
             });
           } else {
             await client.models.JiraTicket.create({
@@ -291,7 +291,7 @@ export async function syncTickets(client: any): Promise<any> {
               fixVersion,
               assigneeId: devId,
               projectId,
-              customFields: customFieldsObj,
+              customFields: toAWSJSON(customFieldsObj),
             });
           }
           projectCount++;
@@ -445,6 +445,15 @@ async function inChunks<T>(items: T[], size: number, fn: (item: T) => Promise<vo
     await Promise.all(items.slice(i, i + size).map(fn));
   }
 }
+
+/**
+ * Serialize a value for writing into an a.json() model field. AWSJSON over
+ * GraphQL variables must be a JSON *string* — passing a raw object fails with
+ * "Variable 'customFields' has an invalid value" (the exact error that made
+ * every ticket import write silently fail).
+ */
+const toAWSJSON = (v: any): any =>
+  v === undefined || v === null ? v : typeof v === "string" ? v : JSON.stringify(v);
 
 /** Build the base+custom Jira field list to request. */
 function buildPreviewFields(extraFields: { id: string; name: string }[]): string[] {
@@ -885,7 +894,7 @@ export async function importTickets(client: any, params: ImportParams): Promise<
       const res: any = await client.models.JiraTicket.create({
         ticketId: t.ticketId, epicKey: t.epicKey, issueType: t.issueType, summary: t.summary,
         storyPoints: t.storyPoints, resolutionDate: t.resolutionDate, assigneeId: t.assigneeId,
-        projectId: t.projectId, customFields: t.customFields, importPeriod: t.importPeriod,
+        projectId: t.projectId, customFields: toAWSJSON(t.customFields), importPeriod: t.importPeriod,
       });
       if (res?.data) importedCount++;
       else writeErrors.push(`${t.ticketId}: ${errMsg(res)}`);
@@ -896,7 +905,7 @@ export async function importTickets(client: any, params: ImportParams): Promise<
         id: existing.id,
         epicKey: t.epicKey, issueType: t.issueType, summary: t.summary, storyPoints: t.storyPoints,
         resolutionDate: t.resolutionDate, assigneeId: t.assigneeId, projectId: t.projectId,
-        customFields: t.customFields,
+        customFields: toAWSJSON(t.customFields),
         ...(shouldMoveBackward ? { importPeriod: t.importPeriod } : {}),
       });
       if (res?.data) updatedCount++;
@@ -955,8 +964,8 @@ export async function importFinalize(
   // Persist the active column filters keyed to this period for next month's pre-fill.
   if (importPeriod && columnFilters) {
     const existingFilter = (await client.models.JiraImportFilter.list({ filter: { importPeriod: { eq: importPeriod } }, limit: 1 })).data?.[0];
-    if (existingFilter) await client.models.JiraImportFilter.update({ id: existingFilter.id, columnFilters });
-    else await client.models.JiraImportFilter.create({ importPeriod, columnFilters });
+    if (existingFilter) await client.models.JiraImportFilter.update({ id: existingFilter.id, columnFilters: toAWSJSON(columnFilters) });
+    else await client.models.JiraImportFilter.create({ importPeriod, columnFilters: toAWSJSON(columnFilters) });
   }
 
   return { message: "Import finalized", orphansLinked: orphanUpdates.length, costsUpdated };

@@ -16,7 +16,7 @@
  * "not yet ported" is visible rather than a silent 404.
  */
 import { client } from "@/client";
-import { findGlobalConfig } from "./api/_shared";
+import { findGlobalConfig, toAWSJSON, jsonField } from "./api/_shared";
 import { dashboardHandler } from "./api/dashboard";
 import { listDevelopers, getDeveloper } from "./api/developers";
 import { listProjects, costByType } from "./api/projects";
@@ -71,6 +71,9 @@ async function listAll(model: any, options: Record<string, any> = {}): Promise<a
 }
 
 const byCreatedDesc = (a: any, b: any) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? ""));
+
+/** Normalize a memo row's a.json() content for page consumption. */
+const jsonMemo = (m: any): any => (m ? { ...m, content: jsonField(m.content) } : m);
 
 // Default classification rules (mirrors src/lib/classification.ts in the source app).
 const DEFAULT_RULES = [
@@ -241,26 +244,34 @@ const routes: Route[] = [
           String(a.category).localeCompare(String(b.category)) ||
           String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? "")),
       );
-      return { memos };
+      return { memos: memos.map((m: any) => ({ ...m, content: jsonField(m.content) })) };
     },
   },
   {
     method: "POST",
     re: /^\/api\/memos$/,
-    handler: async ({ body }) => ({ memo: (await client.models.PolicyMemo.create(body)).data }),
+    handler: async ({ body }) => ({
+      memo: jsonMemo((await client.models.PolicyMemo.create({ ...body, content: toAWSJSON(body.content) })).data),
+    }),
   },
   // memos/live-data before memos/:id so the static path isn't shadowed.
   { method: "GET", re: /^\/api\/memos\/live-data$/, handler: async ({ query }) => memosLiveData(query) },
   {
     method: "GET",
     re: /^\/api\/memos\/(?<id>[^/]+)$/,
-    handler: async ({ params }) => ({ memo: (await client.models.PolicyMemo.get({ id: params.id })).data }),
+    handler: async ({ params }) => ({ memo: jsonMemo((await client.models.PolicyMemo.get({ id: params.id })).data) }),
   },
   {
     method: "PATCH",
     re: /^\/api\/memos\/(?<id>[^/]+)$/,
     handler: async ({ params, body }) => ({
-      memo: (await client.models.PolicyMemo.update({ id: params.id, ...body })).data,
+      memo: jsonMemo(
+        (await client.models.PolicyMemo.update({
+          id: params.id,
+          ...body,
+          ...(body.content !== undefined ? { content: toAWSJSON(body.content) } : {}),
+        })).data,
+      ),
     }),
   },
   {

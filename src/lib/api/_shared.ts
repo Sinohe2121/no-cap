@@ -111,6 +111,25 @@ export async function getQualifyingPeriodLabels(): Promise<Set<string>> {
 export const computeLoadedCost = (salary: number, fringeRate: number, sbc: number): number =>
   salary + salary * fringeRate + sbc;
 
+// ── AWSJSON model-field helpers ──
+// a.json() fields map to AppSync's AWSJSON scalar: writes must send a JSON
+// *string* (a raw object → "Variable 'X' has an invalid value"), and reads may
+// come back as either a parsed value or a string depending on client/path.
+
+/** Serialize a value for writing INTO an a.json() model field. */
+export const toAWSJSON = (v: any): any =>
+  v === undefined || v === null ? v : typeof v === "string" ? v : JSON.stringify(v);
+
+/** Normalize a value read FROM an a.json() model field (parse if string). */
+export const jsonField = (v: any): any => {
+  if (typeof v !== "string") return v;
+  try {
+    return JSON.parse(v);
+  } catch {
+    return v;
+  }
+};
+
 // ── Classification (ported from src/lib/classification.ts) ──
 export interface CapRule { priority: number; issueType: string; projectStatus: string; projectCapitalizable: boolean | null; action: string }
 const DEFAULT_RULES: CapRule[] = [

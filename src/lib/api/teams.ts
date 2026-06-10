@@ -3,7 +3,7 @@
  * /api/teams — ported from src/app/api/teams/route.ts. Groups developers by
  * primary project and computes per-team SP/cost/cap-ratio metrics.
  */
-import { client, listAll, configValue } from "./_shared";
+import { client, listAll, configValue , jsonField } from "./_shared";
 
 export async function teamView(query: URLSearchParams): Promise<any> {
   const startParam = query.get("start");
@@ -51,7 +51,7 @@ export async function teamView(query: URLSearchParams): Promise<any> {
   const rangeEnd = endParam ? new Date(endParam + "T23:59:59").getTime() : null;
   const isInRange = (t: any) => {
     if (!rangeStart || !rangeEnd) return true;
-    const ts = new Date((t.customFields as any)?.Created || t.createdAt).getTime();
+    const ts = new Date((jsonField(t.customFields) as any)?.Created || t.createdAt).getTime();
     if (isNaN(ts)) return true;
     return ts >= rangeStart && ts <= rangeEnd;
   };

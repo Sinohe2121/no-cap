@@ -3,7 +3,7 @@
  * /api/tickets[/:id] — ported from src/app/api/tickets/*. Audit-trail cost
  * rollups (Prisma groupBy) and per-ticket amortization reproduced client-side.
  */
-import { client, listAll, configValue } from "./_shared";
+import { client, listAll, configValue , jsonField } from "./_shared";
 
 export async function listTickets(query: URLSearchParams): Promise<any> {
   const startParam = query.get("start");
@@ -60,7 +60,7 @@ export async function listTickets(query: URLSearchParams): Promise<any> {
         monthsCapitalized: t.firstCapitalizedDate
           ? Math.max(1, Math.ceil((Date.now() - new Date(t.firstCapitalizedDate).getTime()) / (1000 * 60 * 60 * 24 * 30.44)))
           : null,
-        customFields: t.customFields, importPeriod: t.importPeriod,
+        customFields: jsonField(t.customFields), importPeriod: t.importPeriod,
       };
     });
 
@@ -147,7 +147,7 @@ export async function getTicket(id: string): Promise<any> {
       monthsCapitalized: ticket.firstCapitalizedDate
         ? Math.max(1, Math.ceil((Date.now() - new Date(ticket.firstCapitalizedDate).getTime()) / (1000 * 60 * 60 * 24 * 30.44)))
         : null,
-      createdAt: ticket.createdAt, customFields: ticket.customFields,
+      createdAt: ticket.createdAt, customFields: jsonField(ticket.customFields),
     },
     assignee: assignee ? { id: assignee.id, name: assignee.name, email: assignee.email, role: assignee.role } : null,
     project,

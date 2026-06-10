@@ -3,7 +3,7 @@
  * /api/reports/* — ported from src/app/api/reports/*. Aggregations reproduced
  * over the Amplify Data client. (flux-analysis is AI → separate Lambda.)
  */
-import { client, listAll, calculateAmortization, getQualifyingPeriodLabels, periodLabelsThrough } from "./_shared";
+import { client, listAll, calculateAmortization, getQualifyingPeriodLabels, periodLabelsThrough , jsonField } from "./_shared";
 import { ENTRY_TYPES } from "@/lib/constants";
 
 const MONTH_ABBR = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -348,7 +348,7 @@ export async function periodComparison(query: URLSearchParams): Promise<any> {
     const capSP = tickets.filter((t) => t.project?.isCapitalizable).reduce((s, t) => s + (t.storyPoints || 0), 0);
     const capRatio = totalSP > 0 ? Math.round((capSP / totalSP) * 100) : 0;
     const bugRatio = totalSP > 0 ? Math.round((bugSP / totalSP) * 100) : 0;
-    const cycleTimes = tickets.filter((t) => t.resolutionDate).map((t) => (new Date(t.resolutionDate!).getTime() - new Date((t.customFields as any)?.Created ?? t.createdAt).getTime()) / 86400000).filter((d) => d >= 0);
+    const cycleTimes = tickets.filter((t) => t.resolutionDate).map((t) => (new Date(t.resolutionDate!).getTime() - new Date((jsonField(t.customFields) as any)?.Created ?? t.createdAt).getTime()) / 86400000).filter((d) => d >= 0);
     const avgCycleTime = cycleTimes.length ? Math.round((cycleTimes.reduce((a, b) => a + b, 0) / cycleTimes.length) * 10) / 10 : 0;
 
     const projectMap: Record<string, any> = {};

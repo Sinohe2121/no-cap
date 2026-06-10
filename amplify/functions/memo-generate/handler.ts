@@ -114,7 +114,8 @@ export const handler: Schema["generatePolicyMemo"]["functionHandler"] = async (e
     title: memoTitle,
     category: memoCategory,
     year,
-    content: tiptapContent,
+    // a.json() field — AWSJSON must be written as a JSON string.
+    content: JSON.stringify(tiptapContent),
   });
 
   return created.data as any;
