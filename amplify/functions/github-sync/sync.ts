@@ -62,8 +62,8 @@ export async function githubSync(client: any): Promise<any> {
       errors.push(`${repo.owner}/${repo.name}: sync failed`);
     }
   }
-  // update GITHUB_LAST_SYNC
-  const cfg = (await m.GlobalConfig.list({ filter: { key: { eq: "GITHUB_LAST_SYNC" } }, limit: 1 })).data?.[0];
+  // update GITHUB_LAST_SYNC (paginated filtered read — limit:1 + filter misses rows)
+  const cfg = (await listAll(m.GlobalConfig, { filter: { key: { eq: "GITHUB_LAST_SYNC" } } }))[0];
   const nowIso = new Date().toISOString();
   if (cfg) await m.GlobalConfig.update({ id: cfg.id, value: nowIso });
   else await m.GlobalConfig.create({ key: "GITHUB_LAST_SYNC", value: nowIso, label: "GitHub Last Sync" });

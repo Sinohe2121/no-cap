@@ -106,8 +106,11 @@ async function listAll(model: any, options: Record<string, any> = {}): Promise<a
 }
 
 async function configValue(client: any, key: string): Promise<string | null> {
-  const res = await client.models.GlobalConfig.list({ filter: { key: { eq: key } }, limit: 1 });
-  return res?.data?.[0]?.value ?? null;
+  // Paginated filtered read. `limit: 1` + filter is broken on DynamoDB (limit
+  // caps rows SCANNED before the filter), which made the engine silently fall
+  // back to hardcoded defaults instead of admin-configured rates/rules.
+  const rows = await listAll(client.models.GlobalConfig, { filter: { key: { eq: key } } });
+  return rows[0]?.value ?? null;
 }
 
 async function loadClassificationRules(client: any): Promise<CapRule[]> {

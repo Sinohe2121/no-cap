@@ -53,7 +53,10 @@ async function inChunks<T>(items: T[], size: number, fn: (item: T) => Promise<vo
   }
 }
 async function configVal(client: any, key: string): Promise<string | null> {
-  return (await client.models.GlobalConfig.list({ filter: { key: { eq: key } }, limit: 1 })).data?.[0]?.value ?? null;
+  // Paginated filtered read — `limit: 1` + filter is broken on DynamoDB (limit
+  // caps rows SCANNED before the filter), which made the close engine silently
+  // ignore admin-configured rules/threshold/amortization life.
+  return (await listAll(client.models.GlobalConfig, { filter: { key: { eq: key } } }))[0]?.value ?? null;
 }
 async function loadRules(client: any): Promise<CapRule[]> {
   const v = await configVal(client, "classification_rules");
@@ -75,7 +78,11 @@ const DEFAULT_RULES: CapRule[] = [
 
 export async function closePeriod(client: any, month: number, year: number): Promise<any> {
   const m = client.models;
-  let period = (await m.AccountingPeriod.list({ filter: { and: [{ month: { eq: month } }, { year: { eq: year } }] }, limit: 1 })).data?.[0] ?? null;
+  // Paginated filtered read. The previous `limit: 1` + filter lookup missed the
+  // existing period once the table grew, creating a DUPLICATE AccountingPeriod:
+  // the reversal pass then reversed nothing (prior JEs hang off the first
+  // period) and the CLOSED lock below never fired — silent double-booking.
+  let period = (await listAll(m.AccountingPeriod, { filter: { and: [{ month: { eq: month } }, { year: { eq: year } }] } }))[0] ?? null;
   if (period?.status === "CLOSED") throw Object.assign(new Error("Period is closed. Reopen it before generating entries."), { status: 409 });
 
   // Readiness gate: need payroll + active tickets for the period.

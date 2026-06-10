@@ -225,9 +225,10 @@ export async function jiraPreviewFull(body: any): Promise<any> {
   // ── Cross-chunk: prior period's saved column filters for UI pre-fill ──
   let previousPeriodFilters: Record<string, string[]> | null = null;
   if (previousPeriodLabel) {
+    // Paginated filtered read — limit:1 + filter misses rows on DynamoDB.
     const priorFilter = (
-      await client.models.JiraImportFilter.list({ filter: { importPeriod: { eq: previousPeriodLabel } }, limit: 1 })
-    ).data?.[0];
+      await listAll(client.models.JiraImportFilter, { filter: { importPeriod: { eq: previousPeriodLabel } } })
+    )[0];
     if (priorFilter?.columnFilters) {
       const cf = typeof priorFilter.columnFilters === "string"
         ? (() => { try { return JSON.parse(priorFilter.columnFilters); } catch { return null; } })()

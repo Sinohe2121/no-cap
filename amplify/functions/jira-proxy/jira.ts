@@ -50,9 +50,11 @@ async function loadConfig(client: any): Promise<Record<string, string>> {
   return cfg;
 }
 
-/** Upsert a GlobalConfig row by its unique `key` (no native upsert). */
+/** Upsert a GlobalConfig row by its unique `key` (no native upsert).
+ *  Paginated filtered read — `limit: 1` + filter is broken on DynamoDB (limit
+ *  caps rows SCANNED before the filter), which created duplicate config rows. */
 async function upsertConfig(client: any, key: string, value: string): Promise<void> {
-  const existing = (await client.models.GlobalConfig.list({ filter: { key: { eq: key } }, limit: 1 })).data?.[0];
+  const existing = (await listAll(client.models.GlobalConfig, { filter: { key: { eq: key } } }))[0];
   if (existing) await client.models.GlobalConfig.update({ id: existing.id, value });
   else await client.models.GlobalConfig.create({ key, value, label: SAFE_LABEL[key] || key });
 }
@@ -263,10 +265,12 @@ export async function syncTickets(client: any): Promise<any> {
         }
 
         try {
-          // Upsert by ticketId (no native upsert → list-then-write, like github-webhook).
+          // Upsert by ticketId (no native upsert → list-then-write). Paginated
+          // filtered read: `limit: 1` + filter misses existing rows, which made
+          // every re-sync create duplicate tickets and inflate story points.
           const existing = (
-            await client.models.JiraTicket.list({ filter: { ticketId: { eq: issueKey } }, limit: 1 })
-          ).data?.[0];
+            await listAll(client.models.JiraTicket, { filter: { ticketId: { eq: issueKey } } })
+          )[0];
           if (existing) {
             await client.models.JiraTicket.update({
               id: existing.id,
@@ -967,7 +971,7 @@ export async function importFinalize(
 
   // Persist the active column filters keyed to this period for next month's pre-fill.
   if (importPeriod && columnFilters) {
-    const existingFilter = (await client.models.JiraImportFilter.list({ filter: { importPeriod: { eq: importPeriod } }, limit: 1 })).data?.[0];
+    const existingFilter = (await listAll(client.models.JiraImportFilter, { filter: { importPeriod: { eq: importPeriod } } }))[0];
     if (existingFilter) await client.models.JiraImportFilter.update({ id: existingFilter.id, columnFilters: toAWSJSON(columnFilters) });
     else await client.models.JiraImportFilter.create({ importPeriod, columnFilters: toAWSJSON(columnFilters) });
   }

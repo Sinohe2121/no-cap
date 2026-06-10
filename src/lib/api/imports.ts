@@ -7,7 +7,9 @@
 import { client, listAll, configValue } from "./_shared";
 
 async function findDeveloperByEmail(email: string): Promise<any | null> {
-  return (await client.models.Developer.list({ filter: { email: { eq: email } }, limit: 1 })).data?.[0] ?? null;
+  // Paginated filtered read — `limit: 1` + filter misses rows on DynamoDB
+  // (limit caps rows scanned before the filter runs; see _shared.ts).
+  return (await listAll(client.models.Developer, { filter: { email: { eq: email } } }))[0] ?? null;
 }
 
 // POST /api/payroll-register/import — { label, payDate, rows[] }
@@ -20,7 +22,11 @@ export async function payrollRegisterImport(body: any): Promise<any> {
   const fringeBenefitRate = fringeRaw ? parseFloat(fringeRaw) : 0.25;
   const meetingTimeRate = meetingRaw ? parseFloat(meetingRaw) : 0;
 
-  const existingImport = (await client.models.PayrollImport.list({ filter: { payDate: { eq: iso } }, limit: 1 })).data?.[0];
+  // Paginated filtered read — a `limit: 1` lookup here intermittently misses the
+  // existing import, creating a duplicate PayrollImport for the same payDate.
+  // The cost engine sums ALL imports in the month, so a miss double-counts the
+  // entire month's payroll in the journal entries.
+  const existingImport = (await listAll(client.models.PayrollImport, { filter: { payDate: { eq: iso } } }))[0];
   const payrollImport = existingImport
     ? (await client.models.PayrollImport.update({ id: existingImport.id, label, fringeBenefitRate, meetingTimeRate })).data
     : (await client.models.PayrollImport.create({ label, payDate: iso, year, fringeBenefitRate, meetingTimeRate })).data;
@@ -77,8 +83,14 @@ export async function payrollRegisterImport(body: any): Promise<any> {
     }
 
     const existing = entryByDev.get(developer.id);
-    if (existing) await client.models.PayrollEntry.update({ id: existing.id, grossSalary, sbcAmount });
-    else await client.models.PayrollEntry.create({ developerId: developer.id, payrollImportId: payrollImport!.id, grossSalary, sbcAmount });
+    if (existing) {
+      await client.models.PayrollEntry.update({ id: existing.id, grossSalary, sbcAmount });
+    } else {
+      const created = (await client.models.PayrollEntry.create({ developerId: developer.id, payrollImportId: payrollImport!.id, grossSalary, sbcAmount })).data;
+      // Track the new entry so a duplicate CSV row for the same person updates
+      // it instead of creating a second entry (which would double their salary).
+      if (created) entryByDev.set(developer.id, created);
+    }
     imported++;
   }
   const message = `Imported ${imported} entries${createdDevs ? `, created ${createdDevs} developers` : ""}, skipped ${skipped}`;
