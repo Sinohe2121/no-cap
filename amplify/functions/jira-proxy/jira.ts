@@ -439,6 +439,13 @@ function periodLabelsThrough(targetYear: number, targetMonth: number, lookbackYe
 const computeLoadedCost = (salary: number, fringeRate: number, sbc: number): number =>
   salary + salary * fringeRate + sbc;
 
+/** Run fn over items in parallel chunks of `size` (bounded concurrency). */
+async function inChunks<T>(items: T[], size: number, fn: (item: T) => Promise<void>): Promise<void> {
+  for (let i = 0; i < items.length; i += size) {
+    await Promise.all(items.slice(i, i + size).map(fn));
+  }
+}
+
 /** Build the base+custom Jira field list to request. */
 function buildPreviewFields(extraFields: { id: string; name: string }[]): string[] {
   const baseFields = [
@@ -539,11 +546,19 @@ interface PreviewParams {
   rosterOnly?: boolean;
   year?: number;
   month?: number;
+  /** Jira pagination cursor — resume fetching from here (chunked preview). */
+  pageToken?: string;
 }
 
 // ─── preview: query Jira for a period and bucket tickets (no writes) ─────────
+// CHUNKED: AppSync hard-caps resolvers at 30s, so one call fetches at most
+// CHUNK_PAGES Jira pages and returns `nextPageToken`; the browser-side adapter
+// (src/lib/api/jira.ts) loops until exhausted and merges — restoring the
+// full-universe behavior the source app had on Vercel (no result caps).
+// Cross-chunk computations (missing carry-forwards, prior-period filters) live
+// in the adapter, which has its own Data-client access.
 export async function previewImport(client: any, params: PreviewParams): Promise<any> {
-  const { startDate, endDate, rosterOnly, year, month } = params || ({} as PreviewParams);
+  const { startDate, endDate, rosterOnly, year, month, pageToken } = params || ({} as PreviewParams);
   if (!startDate || !endDate) return { __error: "Start Date and End Date are required", __status: 400 };
 
   const start = new Date(startDate);
@@ -591,10 +606,11 @@ export async function previewImport(client: any, params: PreviewParams): Promise
     return {
       tickets: [],
       customFieldsConfig: parseExtraFields(cfg.jira_custom_fields),
-      buckets: { newInPeriod: [], carryForwardMatched: [], carryForwardUnexpected: [], missingCarryForwards: [] },
+      buckets: { newInPeriod: [], carryForwardMatched: [], carryForwardUnexpected: [] },
       periodLabel: year && month ? formatPeriodLabel(month, year) : null,
       previousPeriodLabel: null,
-      previousPeriodFilters: null,
+      nextPageToken: null,
+      fetchedKeys: [],
     };
   }
 
@@ -633,23 +649,17 @@ export async function previewImport(client: any, params: PreviewParams): Promise
   const extraFields = parseExtraFields(cfg.jira_custom_fields);
   const fields = buildPreviewFields(extraFields);
 
-  // Fetch all matching issues (paginated). Page cap: AppSync kills the resolver
-  // at 30s flat — better to return a partial result WITH a visible warning than
-  // an opaque "Execution timed out". With roster/project scoping the cap is
-  // never hit in practice.
-  const MAX_PAGES = 25;
+  // Fetch ONE CHUNK of matching issues (up to CHUNK_PAGES pages), resuming
+  // from the caller-supplied pageToken. Keeps each AppSync call comfortably
+  // under the 30s resolver cap AND under the ~1MB response limit; the adapter
+  // loops with nextPageToken until the full universe is fetched.
+  const CHUNK_PAGES = 5;
   let pagesFetched = 0;
-  let truncated = false;
   const allIssues: any[] = [];
   const seenKeys = new Set<string>();
-  let nextPageToken: string | undefined = undefined;
+  let nextPageToken: string | undefined = pageToken || undefined;
   let hasMore = true;
-  while (hasMore) {
-    if (pagesFetched >= MAX_PAGES) {
-      truncated = true;
-      console.warn(`Jira preview hit the ${MAX_PAGES}-page cap (${allIssues.length} issues) — narrow the query (roster filter / project keys).`);
-      break;
-    }
+  while (hasMore && pagesFetched < CHUNK_PAGES) {
     pagesFetched++;
     const bodyPayload: any = { jql: jqlString, maxResults: 100, fields };
     if (nextPageToken) bodyPayload.nextPageToken = nextPageToken;
@@ -690,31 +700,8 @@ export async function previewImport(client: any, params: PreviewParams): Promise
     }
   }
 
-  // Audit-A: tickets we expected as carry-forwards but Jira didn't return.
-  let missingCarryForwards: any[] = [];
-  if (previousLabel && priorPeriodExists && currentKey !== null && year && month) {
-    const priorLabels = new Set(periodLabelsThrough(year, month).filter((l) => {
-      const k = labelKey(l);
-      return k !== null && k < currentKey;
-    }));
-    const startOfCurrent = new Date(year, month - 1, 1);
-    const jiraKeySet = new Set(allIssues.map((i: any) => i.key));
-    missingCarryForwards = allTickets
-      .filter((t: any) => {
-        if (!priorLabels.has(t.importPeriod)) return false;
-        const resolved = t.resolutionDate ? new Date(t.resolutionDate) : null;
-        const stillOpen = !resolved || resolved >= startOfCurrent;
-        return stillOpen && !jiraKeySet.has(t.ticketId);
-      })
-      .map((t: any) => ({
-        ticketId: t.ticketId,
-        importPeriod: t.importPeriod,
-        resolutionDate: t.resolutionDate ?? null,
-        assigneeName: developers.find((d: any) => d.id === t.assigneeId)?.name ?? null,
-        summary: t.summary,
-        customFields: t.customFields ?? {},
-      }));
-  }
+  // (Audit-A "missing carry-forwards" needs the key set across ALL chunks, so
+  // it's computed by the adapter after the last chunk — see src/lib/api/jira.ts.)
 
   // Classify each Jira issue into new / carry-forward-matched / unexpected.
   const newInPeriod: any[] = [];
@@ -799,23 +786,17 @@ export async function previewImport(client: any, params: PreviewParams): Promise
 
   const previewTickets = [...newInPeriod, ...carryForwardMatched, ...carryForwardUnexpected];
 
-  // Carry-forward the prior period's saved column filters to pre-fill the UI.
-  let previousPeriodFilters: Record<string, string[]> | null = null;
-  if (previousLabel) {
-    const priorFilter = (await client.models.JiraImportFilter.list({ filter: { importPeriod: { eq: previousLabel } }, limit: 1 })).data?.[0];
-    if (priorFilter?.columnFilters && typeof priorFilter.columnFilters === "object") {
-      previousPeriodFilters = priorFilter.columnFilters as Record<string, string[]>;
-    }
-  }
-
   return {
     tickets: previewTickets,
     customFieldsConfig: extraFields,
-    buckets: { newInPeriod, carryForwardMatched, carryForwardUnexpected, missingCarryForwards },
+    buckets: { newInPeriod, carryForwardMatched, carryForwardUnexpected },
     periodLabel,
     previousPeriodLabel: previousLabel,
-    previousPeriodFilters,
-    ...(truncated ? { truncated: true, warning: `Query too broad — only the first ${allIssues.length} issues were scanned. Enable the roster filter or set Project Keys in Integrations to narrow it.` } : {}),
+    // Cursor for the adapter's chunk loop; null = universe exhausted.
+    nextPageToken: nextPageToken ?? null,
+    // ALL issue keys Jira returned this chunk (pre-roster-filter) — the adapter
+    // accumulates these for the missing-carry-forward audit.
+    fetchedKeys: allIssues.map((i: any) => i.key),
   };
 }
 
@@ -827,7 +808,7 @@ interface ImportParams {
 
 // ─── import: persist selected tickets, auto-create projects, snapshot costs ──
 export async function importTickets(client: any, params: ImportParams): Promise<any> {
-  const { tickets, importPeriod, columnFilters } = params || ({} as ImportParams);
+  const { tickets, importPeriod } = params || ({} as ImportParams);
   if (!Array.isArray(tickets)) return { __error: "tickets[] is required", __status: 400 };
 
   // Step 1: auto-create missing projects from epicKey/projectName.
@@ -883,13 +864,18 @@ export async function importTickets(client: any, params: ImportParams): Promise<
 
   // Step 4: insert new tickets; refresh existing ones in place. importPeriod is
   // FIRST-SEEN — moves backward (earlier backfill) but never forward.
+  //
+  // Writes run in PARALLEL CHUNKS: a 1000+-ticket import written sequentially
+  // blows AppSync's hard 30s resolver cap ("Execution timed out"); ~25
+  // concurrent writes keep total wall-clock to a few seconds with the same
+  // results (each write is an independent row).
   const allTickets = await listAll(client.models.JiraTicket);
   const existingByTicketId = new Map<string, any>(allTickets.map((t: any) => [t.ticketId, t]));
   const currentKey = labelKey(importPeriod ?? null);
 
   let importedCount = 0;
   let updatedCount = 0;
-  for (const t of dataToInsert) {
+  await inChunks(dataToInsert, 40, async (t: any) => {
     const existing = existingByTicketId.get(t.ticketId);
     if (!existing) {
       const created = (await client.models.JiraTicket.create({
@@ -910,20 +896,46 @@ export async function importTickets(client: any, params: ImportParams): Promise<
       });
       updatedCount++;
     }
-  }
+  });
 
-  // Step 5: retroactively link orphaned tickets (projectId=null) by epicKey.
-  const refreshedTickets = await listAll(client.models.JiraTicket);
-  for (const proj of allProjectsNow.concat(createdProjects as any[])) {
-    const projEpic = String(proj.epicKey).toUpperCase();
-    for (const t of refreshedTickets) {
-      if (!t.projectId && String(t.epicKey).toUpperCase() === projEpic) {
-        await client.models.JiraTicket.update({ id: t.id, projectId: proj.id });
-      }
-    }
-  }
+  // Orphan re-link, the cost snapshot, and filter persistence run ONCE in
+  // importFinalize (a separate action) after the adapter has sent all chunks.
+  return {
+    message: "Chunk imported",
+    importedCount,
+    updatedCount,
+    projectsCreated: createdProjects.length,
+    projectsCreatedNames: createdProjects.map((p) => p.epicKey),
+  };
+}
 
-  // Step 6: per-ticket cost snapshot for the period.
+// ─── import-finalize: post-chunk pass — orphan re-link, costs, filters ────────
+// Called once by the adapter after every import chunk has been written.
+export async function importFinalize(
+  client: any,
+  params: { importPeriod?: string | null; columnFilters?: Record<string, string[]> | null },
+): Promise<any> {
+  const { importPeriod, columnFilters } = params || {};
+
+  // Retroactively link orphaned tickets (projectId=null) by epicKey.
+  const [allTickets, allProjects] = await Promise.all([
+    listAll(client.models.JiraTicket),
+    listAll(client.models.Project),
+  ]);
+  const epicToProjectId = new Map<string, string>(
+    allProjects.map((p: any) => [String(p.epicKey).toUpperCase(), p.id]),
+  );
+  const orphanUpdates: { id: string; projectId: string }[] = [];
+  for (const t of allTickets) {
+    if (t.projectId) continue;
+    const linkedId = epicToProjectId.get(String(t.epicKey).toUpperCase());
+    if (linkedId) orphanUpdates.push({ id: t.id, projectId: linkedId });
+  }
+  await inChunks(orphanUpdates, 40, async (u) => {
+    await client.models.JiraTicket.update({ id: u.id, projectId: u.projectId });
+  });
+
+  // Per-ticket cost snapshot for the period.
   let costsUpdated = 0;
   if (importPeriod) {
     costsUpdated = (await persistTicketCosts(client, importPeriod)).updated;
@@ -936,14 +948,7 @@ export async function importTickets(client: any, params: ImportParams): Promise<
     else await client.models.JiraImportFilter.create({ importPeriod, columnFilters });
   }
 
-  return {
-    message: "Import successful",
-    importedCount,
-    updatedCount,
-    projectsCreated: createdProjects.length,
-    projectsCreatedNames: createdProjects.map((p) => p.epicKey),
-    costsUpdated,
-  };
+  return { message: "Import finalized", orphansLinked: orphanUpdates.length, costsUpdated };
 }
 
 // ─── persistTicketCosts: snapshot allocatedAmount per ticket for a period ────
@@ -1014,8 +1019,9 @@ async function persistTicketCosts(client: any, importPeriodLabel: string): Promi
     }
   }
 
-  for (const [id, cost] of Array.from(updateMap.entries())) {
+  // Parallel chunks — sequential writes for 1000+ tickets blow the 30s cap.
+  await inChunks(Array.from(updateMap.entries()), 40, async ([id, cost]) => {
     await client.models.JiraTicket.update({ id, allocatedAmount: cost });
-  }
+  });
   return { updated: updateMap.size };
 }

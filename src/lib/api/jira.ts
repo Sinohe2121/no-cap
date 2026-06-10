@@ -9,7 +9,7 @@
  *    *.atlassian.net directly): test connection, list fields, ticket sync,
  *    user-id sync. These map to the `jiraProxy(action)` custom mutation.
  */
-import { client, listAll, findGlobalConfig } from "./_shared";
+import { client, listAll, findGlobalConfig, parsePeriodLabel, periodLabelsThrough } from "./_shared";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -105,7 +105,7 @@ export async function getJiraLastSync(): Promise<any> {
  * Sync-Users read.
  */
 export async function jiraProxy(
-  action: "test" | "fields" | "sync" | "sync-users" | "preview" | "import" | "ticket",
+  action: "test" | "fields" | "sync" | "sync-users" | "preview" | "import" | "import-finalize" | "ticket",
   payload?: Record<string, any>,
 ): Promise<any> {
   let res: any;
@@ -124,4 +124,157 @@ export async function jiraProxy(
     return { ok: false, message: msg, error: msg };
   }
   return unwrapJson(res.data);
+}
+
+// ─── Orchestrated preview/import — Vercel-parity for big periods ─────────────
+// AppSync hard-caps every resolver call at 30s, so a single Lambda call can't
+// scan a large Jira instance or write 1000+ tickets the way the original
+// Next.js server routes could. Instead, the BROWSER plays the long-running
+// orchestrator (the role Vercel's server played): it loops small Lambda chunks
+// with no overall time limit, then computes the cross-chunk pieces (missing
+// carry-forwards, prior-period filters) directly against the Data client.
+
+const labelChronoKey = (label: string | null): number | null => {
+  if (!label) return null;
+  const p = parsePeriodLabel(label);
+  return p ? p.year * 12 + (p.month - 1) : null;
+};
+
+/** Full-universe preview: loop Lambda chunks until Jira pagination exhausts. */
+export async function jiraPreviewFull(body: any): Promise<any> {
+  const params = {
+    startDate: body?.startDate,
+    endDate: body?.endDate,
+    rosterOnly: body?.rosterOnly,
+    year: body?.year,
+    month: body?.month,
+  };
+
+  const newInPeriod: any[] = [];
+  const carryForwardMatched: any[] = [];
+  const carryForwardUnexpected: any[] = [];
+  const fetchedKeys = new Set<string>();
+  const seenTicketIds = new Set<string>();
+  let customFieldsConfig: any[] = [];
+  let periodLabel: string | null = null;
+  let previousPeriodLabel: string | null = null;
+
+  let pageToken: string | null = null;
+  do {
+    const r: any = await jiraProxy("preview", pageToken ? { ...params, pageToken } : params);
+    if (r?.__error) return r;
+    if (r?.ok === false) return r;
+
+    customFieldsConfig = r.customFieldsConfig ?? customFieldsConfig;
+    periodLabel = r.periodLabel ?? periodLabel;
+    previousPeriodLabel = r.previousPeriodLabel ?? previousPeriodLabel;
+    for (const k of r.fetchedKeys ?? []) fetchedKeys.add(k);
+    // Dedupe across chunks by ticketId (Jira pagination can shift between calls).
+    for (const row of r.buckets?.newInPeriod ?? []) {
+      if (!seenTicketIds.has(row.ticketId)) { seenTicketIds.add(row.ticketId); newInPeriod.push(row); }
+    }
+    for (const row of r.buckets?.carryForwardMatched ?? []) {
+      if (!seenTicketIds.has(row.ticketId)) { seenTicketIds.add(row.ticketId); carryForwardMatched.push(row); }
+    }
+    for (const row of r.buckets?.carryForwardUnexpected ?? []) {
+      if (!seenTicketIds.has(row.ticketId)) { seenTicketIds.add(row.ticketId); carryForwardUnexpected.push(row); }
+    }
+    pageToken = r.nextPageToken ?? null;
+  } while (pageToken);
+
+  // ── Cross-chunk: Audit-A missing carry-forwards (needs the FULL key set) ──
+  const { year, month } = params;
+  let missingCarryForwards: any[] = [];
+  if (year && month && previousPeriodLabel) {
+    const currentKey = year * 12 + (month - 1);
+    const [allTickets, developers] = await Promise.all([
+      listAll(client.models.JiraTicket),
+      listAll(client.models.Developer),
+    ]);
+    const devNameById = new Map(developers.map((d: any) => [d.id, d.name]));
+    const priorPeriodExists = allTickets.some((t: any) => {
+      const k = labelChronoKey(t.importPeriod ?? null);
+      return k !== null && k < currentKey;
+    });
+    if (priorPeriodExists) {
+      const priorLabels = new Set(
+        periodLabelsThrough(year, month).filter((l) => {
+          const k = labelChronoKey(l);
+          return k !== null && k < currentKey;
+        }),
+      );
+      const startOfCurrent = new Date(year, month - 1, 1);
+      missingCarryForwards = allTickets
+        .filter((t: any) => {
+          if (!priorLabels.has(t.importPeriod)) return false;
+          const resolved = t.resolutionDate ? new Date(t.resolutionDate) : null;
+          const stillOpen = !resolved || resolved >= startOfCurrent;
+          return stillOpen && !fetchedKeys.has(t.ticketId);
+        })
+        .map((t: any) => ({
+          ticketId: t.ticketId,
+          importPeriod: t.importPeriod,
+          resolutionDate: t.resolutionDate ?? null,
+          assigneeName: t.assigneeId ? devNameById.get(t.assigneeId) ?? null : null,
+          summary: t.summary,
+          customFields: t.customFields ?? {},
+        }));
+    }
+  }
+
+  // ── Cross-chunk: prior period's saved column filters for UI pre-fill ──
+  let previousPeriodFilters: Record<string, string[]> | null = null;
+  if (previousPeriodLabel) {
+    const priorFilter = (
+      await client.models.JiraImportFilter.list({ filter: { importPeriod: { eq: previousPeriodLabel } }, limit: 1 })
+    ).data?.[0];
+    if (priorFilter?.columnFilters) {
+      const cf = typeof priorFilter.columnFilters === "string"
+        ? (() => { try { return JSON.parse(priorFilter.columnFilters); } catch { return null; } })()
+        : priorFilter.columnFilters;
+      if (cf && typeof cf === "object") previousPeriodFilters = cf as Record<string, string[]>;
+    }
+  }
+
+  return {
+    tickets: [...newInPeriod, ...carryForwardMatched, ...carryForwardUnexpected],
+    customFieldsConfig,
+    buckets: { newInPeriod, carryForwardMatched, carryForwardUnexpected, missingCarryForwards },
+    periodLabel,
+    previousPeriodLabel,
+    previousPeriodFilters,
+  };
+}
+
+/** Any-size import: write tickets in Lambda chunks, then one finalize pass. */
+export async function jiraImportFull(body: any): Promise<any> {
+  const tickets: any[] = body?.tickets ?? [];
+  const importPeriod = body?.importPeriod ?? null;
+  const columnFilters = body?.columnFilters ?? null;
+
+  const CHUNK = 300;
+  let importedCount = 0;
+  let updatedCount = 0;
+  const projectsCreatedNames = new Set<string>();
+  for (let i = 0; i < tickets.length; i += CHUNK) {
+    const r: any = await jiraProxy("import", { tickets: tickets.slice(i, i + CHUNK), importPeriod });
+    if (r?.__error) return r;
+    if (r?.ok === false) return r;
+    importedCount += r.importedCount ?? 0;
+    updatedCount += r.updatedCount ?? 0;
+    for (const n of r.projectsCreatedNames ?? []) projectsCreatedNames.add(n);
+  }
+
+  const fin: any = await jiraProxy("import-finalize", { importPeriod, columnFilters });
+  if (fin?.__error) return fin;
+  if (fin?.ok === false) return fin;
+
+  return {
+    message: "Import successful",
+    importedCount,
+    updatedCount,
+    projectsCreated: projectsCreatedNames.size,
+    projectsCreatedNames: Array.from(projectsCreatedNames),
+    costsUpdated: fin.costsUpdated ?? 0,
+  };
 }

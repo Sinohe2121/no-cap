@@ -37,7 +37,7 @@ import { getLogo, search, sbcRegister } from "./api/misc";
 import { getLlmConfig, postLlmConfig, deleteLlmConfig, llmModels } from "./api/adminLlm";
 import { engineeringHealth } from "./api/engineeringHealth";
 import { slugReport, portfolio, forecast, amortizationSchedule, budgetVsActuals, patchBudgetTarget, periodComparison } from "./api/reports";
-import { getJiraConfig, saveJiraConfig, getJiraLastSync, jiraProxy } from "./api/jira";
+import { getJiraConfig, saveJiraConfig, getJiraLastSync, jiraProxy, jiraPreviewFull, jiraImportFull } from "./api/jira";
 import { githubEvents, githubRepos, addGithubRepo, deleteGithubRepo, patchGithubRepo, githubSyncStatus } from "./api/github";
 import { getBambooConfig, saveBambooConfig } from "./api/bamboohr";
 import { logicFlow } from "./api/logicFlow";
@@ -352,17 +352,16 @@ const routes: Route[] = [
   },
   { method: "POST", re: /^\/api\/integrations\/jira\/sync-users$/, handler: async () => jiraProxy("sync-users") },
   // Period import: preview (query Jira, bucket tickets — no writes) then import
-  // (persist selected tickets + snapshot costs). Both delegate to jira-proxy.
+  // (persist selected tickets + snapshot costs). Both ORCHESTRATED in the
+  // browser (jiraPreviewFull/jiraImportFull loop small Lambda chunks) so the
+  // full universe / any import size works despite AppSync's 30s resolver cap.
   // The Lambda signals a user-facing failure with { __error, __status }; convert
   // that to a non-200 JSON body { error } so the page's `if (!res.ok)` triggers.
   {
     method: "POST",
     re: /^\/api\/integrations\/jira\/preview$/,
     handler: async ({ body }) => {
-      const r = await jiraProxy("preview", {
-        startDate: body?.startDate, endDate: body?.endDate,
-        rosterOnly: body?.rosterOnly, year: body?.year, month: body?.month,
-      });
+      const r = await jiraPreviewFull(body);
       if (r && r.__error) return { __status: r.__status || 500, error: r.__error };
       if (r && r.ok === false) return { __status: 500, error: r.error || r.message || "Jira preview failed" };
       return r;
@@ -372,9 +371,7 @@ const routes: Route[] = [
     method: "POST",
     re: /^\/api\/integrations\/jira\/import$/,
     handler: async ({ body }) => {
-      const r = await jiraProxy("import", {
-        tickets: body?.tickets, importPeriod: body?.importPeriod, columnFilters: body?.columnFilters,
-      });
+      const r = await jiraImportFull(body);
       if (r && r.__error) return { __status: r.__status || 500, error: r.__error };
       if (r && r.ok === false) return { __status: 500, error: r.error || r.message || "Jira import failed" };
       return r;
