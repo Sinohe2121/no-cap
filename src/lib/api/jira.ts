@@ -255,6 +255,8 @@ export async function jiraImportFull(body: any): Promise<any> {
   const CHUNK = 300;
   let importedCount = 0;
   let updatedCount = 0;
+  let failedCount = 0;
+  const writeErrors: string[] = [];
   const projectsCreatedNames = new Set<string>();
   for (let i = 0; i < tickets.length; i += CHUNK) {
     const r: any = await jiraProxy("import", { tickets: tickets.slice(i, i + CHUNK), importPeriod });
@@ -262,7 +264,15 @@ export async function jiraImportFull(body: any): Promise<any> {
     if (r?.ok === false) return r;
     importedCount += r.importedCount ?? 0;
     updatedCount += r.updatedCount ?? 0;
+    failedCount += r.failedCount ?? 0;
+    if (writeErrors.length < 5) writeErrors.push(...(r.errors ?? []));
     for (const n of r.projectsCreatedNames ?? []) projectsCreatedNames.add(n);
+  }
+
+  // Every row failed → this is an error, not a success with zeros. Surface the
+  // real per-row reason so the cause is visible (not a silent no-op import).
+  if (importedCount + updatedCount === 0 && failedCount > 0) {
+    return { __status: 500, __error: `Import failed — ${failedCount} ticket write(s) rejected. First error: ${writeErrors[0] ?? "unknown"}` };
   }
 
   const fin: any = await jiraProxy("import-finalize", { importPeriod, columnFilters });
@@ -270,9 +280,13 @@ export async function jiraImportFull(body: any): Promise<any> {
   if (fin?.ok === false) return fin;
 
   return {
-    message: "Import successful",
+    message: failedCount > 0
+      ? `Import partially successful — ${failedCount} ticket(s) failed. First error: ${writeErrors[0] ?? "unknown"}`
+      : "Import successful",
     importedCount,
     updatedCount,
+    failedCount,
+    errors: writeErrors.slice(0, 5),
     projectsCreated: projectsCreatedNames.size,
     projectsCreatedNames: Array.from(projectsCreatedNames),
     costsUpdated: fin.costsUpdated ?? 0,

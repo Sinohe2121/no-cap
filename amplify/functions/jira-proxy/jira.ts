@@ -824,10 +824,11 @@ export async function importTickets(client: any, params: ImportParams): Promise<
   const createdProjects: { id: string; epicKey: string }[] = [];
   for (const [epicKey, projectName] of Array.from(missingProjectKeys.entries())) {
     if (!existingEpicKeys.has(epicKey)) {
-      const proj = (await client.models.Project.create({
+      const res: any = await client.models.Project.create({
         name: projectName, epicKey, status: "PLANNING", isCapitalizable: true, amortizationMonths: 36,
-      })).data;
-      if (proj) createdProjects.push({ id: proj.id, epicKey: proj.epicKey });
+      });
+      if (res?.data) createdProjects.push({ id: res.data.id, epicKey: res.data.epicKey });
+      else console.error(`auto-create project ${epicKey} failed:`, res?.errors?.map((e: any) => e?.message).join("; "));
     }
   }
 
@@ -875,28 +876,36 @@ export async function importTickets(client: any, params: ImportParams): Promise<
 
   let importedCount = 0;
   let updatedCount = 0;
+  const writeErrors: string[] = [];
+  const errMsg = (res: any): string =>
+    res?.errors?.map((e: any) => e?.message).filter(Boolean).join("; ") || "write returned no data";
   await inChunks(dataToInsert, 40, async (t: any) => {
     const existing = existingByTicketId.get(t.ticketId);
     if (!existing) {
-      const created = (await client.models.JiraTicket.create({
+      const res: any = await client.models.JiraTicket.create({
         ticketId: t.ticketId, epicKey: t.epicKey, issueType: t.issueType, summary: t.summary,
         storyPoints: t.storyPoints, resolutionDate: t.resolutionDate, assigneeId: t.assigneeId,
         projectId: t.projectId, customFields: t.customFields, importPeriod: t.importPeriod,
-      })).data;
-      if (created) importedCount++;
+      });
+      if (res?.data) importedCount++;
+      else writeErrors.push(`${t.ticketId}: ${errMsg(res)}`);
     } else {
       const existingKey = labelKey(existing.importPeriod ?? null);
       const shouldMoveBackward = currentKey !== null && existingKey !== null && currentKey < existingKey;
-      await client.models.JiraTicket.update({
+      const res: any = await client.models.JiraTicket.update({
         id: existing.id,
         epicKey: t.epicKey, issueType: t.issueType, summary: t.summary, storyPoints: t.storyPoints,
         resolutionDate: t.resolutionDate, assigneeId: t.assigneeId, projectId: t.projectId,
         customFields: t.customFields,
         ...(shouldMoveBackward ? { importPeriod: t.importPeriod } : {}),
       });
-      updatedCount++;
+      if (res?.data) updatedCount++;
+      else writeErrors.push(`${t.ticketId}: ${errMsg(res)}`);
     }
   });
+  if (writeErrors.length > 0) {
+    console.error(`import chunk: ${writeErrors.length} write failures. First: ${writeErrors[0]}`);
+  }
 
   // Orphan re-link, the cost snapshot, and filter persistence run ONCE in
   // importFinalize (a separate action) after the adapter has sent all chunks.
@@ -904,6 +913,8 @@ export async function importTickets(client: any, params: ImportParams): Promise<
     message: "Chunk imported",
     importedCount,
     updatedCount,
+    failedCount: writeErrors.length,
+    errors: writeErrors.slice(0, 5),
     projectsCreated: createdProjects.length,
     projectsCreatedNames: createdProjects.map((p) => p.epicKey),
   };
