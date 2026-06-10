@@ -2,8 +2,9 @@
 
 import { useEffect, useState, useMemo } from 'react';
 import Link from 'next/link';
-import { Users, FileSpreadsheet, ArrowRight, Activity, ChevronDown } from 'lucide-react';
+import { Users, FileSpreadsheet, ArrowRight, Activity, ChevronDown, Upload } from 'lucide-react';
 import { usePeriod } from '@/context/PeriodContext';
+import PayrollImportModal from '@/components/import/PayrollImportModal';
 import { Card } from '@/components/ui/Card';
 import { DONUT_COLORS, TOOLTIP_STYLE } from '@/lib/chartColors';
 import {
@@ -79,6 +80,8 @@ export default function DevelopersDashboardPage() {
     const [openTicketDevCount, setOpenTicketDevCount] = useState(0);
     const [expandedDevId, setExpandedDevId] = useState<string | null>(null);
     const [loading, setLoading] = useState(true);
+    const [showImport, setShowImport] = useState(false);
+    const [refreshKey, setRefreshKey] = useState(0);
     const { apiParams, range, preset } = usePeriod();
 
     useEffect(() => {
@@ -329,7 +332,7 @@ export default function DevelopersDashboardPage() {
 
         })
         .finally(() => setLoading(false));
-    }, [apiParams]);
+    }, [apiParams, refreshKey]);
 
     // Use the last month that has actual cost data (not the current in-progress month which may be $0)
     const lastActiveMonth = [...gridData].reverse().find(d => d.allocatedCost > 0 || d.ticketCount > 0) ?? gridData[gridData.length - 1];
@@ -376,6 +379,9 @@ export default function DevelopersDashboardPage() {
                     <Link href="/developers/payroll-register" className="btn-ghost text-xs">
                         <FileSpreadsheet className="w-4 h-4" /> Payroll Register
                     </Link>
+                    <button onClick={() => setShowImport(true)} className="btn-ghost text-xs">
+                        <Upload className="w-4 h-4" /> Import Payroll Period
+                    </button>
                     <Link href="/developers/cost-allocation" className="btn-accent text-xs">
                         Total Cost Allocation
                     </Link>
@@ -741,6 +747,8 @@ export default function DevelopersDashboardPage() {
                     </div>
                 );
             })()}
+
+            {showImport && <PayrollImportModal onClose={() => setShowImport(false)} onImported={() => setRefreshKey(k => k + 1)} />}
 
         </div>
     );
