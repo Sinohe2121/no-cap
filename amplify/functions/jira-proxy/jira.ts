@@ -463,6 +463,76 @@ function customFieldValue(val: any): string | undefined {
   return String(val);
 }
 
+/** Recursively extract plain text from an Atlassian Document Format node. */
+function extractPlainText(node: any): string | null {
+  if (!node) return null;
+  if (typeof node === "string") return node;
+  const parts: string[] = [];
+  if (node.type === "text" && node.text) parts.push(node.text);
+  if (Array.isArray(node.content)) {
+    for (const child of node.content) {
+      const childText = extractPlainText(child);
+      if (childText) parts.push(childText);
+    }
+  }
+  const result = parts.join(" ").replace(/\s+/g, " ").trim();
+  return result || null;
+}
+
+// ─── ticket: fetch one issue's live details (JiraTicketSlideOver audit view) ──
+export async function fetchTicket(client: any, params: { key?: string }): Promise<any> {
+  const issueKey = String(params?.key || "").toUpperCase();
+  if (!issueKey || !/^[A-Z]+-\d+$/.test(issueKey)) {
+    return { __error: "Invalid ticket key format", __status: 400 };
+  }
+
+  const cfg = await loadConfig(client);
+  if (!cfg.jira_host || !cfg.jira_user_email || !cfg.jira_api_token) {
+    return { __error: "Jira is not configured. Please add credentials in the Integrations page.", __status: 400 };
+  }
+
+  const host = cfg.jira_host.replace(/\/$/, "");
+  const fields = [
+    "summary", "status", "assignee", "issuetype", "priority", "description",
+    "customfield_10016", "customfield_10028",
+    "resolutiondate", "fixVersions", "parent", "labels", "created", "updated",
+  ].join(",");
+
+  const res = await fetch(`${host}/rest/api/3/issue/${encodeURIComponent(issueKey)}?fields=${fields}`, {
+    headers: { Authorization: `Basic ${basicAuth(cfg.jira_user_email, cfg.jira_api_token)}`, Accept: "application/json" },
+  });
+
+  if (res.status === 404) return { __error: `Ticket ${issueKey} not found in Jira.`, __status: 404 };
+  if (!res.ok) {
+    const errText = await res.text();
+    console.error(`[Jira ticket fetch] ${res.status}:`, errText);
+    return { __error: "Failed to fetch ticket from Jira.", __status: 502 };
+  }
+
+  const issue = (await res.json()) as any;
+  const f = issue.fields;
+  return {
+    ticketId: issue.key,
+    summary: f.summary,
+    status: f.status?.name ?? null,
+    statusCategory: f.status?.statusCategory?.colorName ?? null,
+    assigneeName: f.assignee?.displayName ?? null,
+    assigneeEmail: f.assignee?.emailAddress ?? null,
+    issueType: f.issuetype?.name ?? null,
+    priority: f.priority?.name ?? null,
+    storyPoints: f.customfield_10016 ?? f.customfield_10028 ?? null,
+    resolutionDate: f.resolutiondate ?? null,
+    fixVersions: (f.fixVersions ?? []).map((v: { name: string }) => v.name),
+    labels: f.labels ?? [],
+    description: extractPlainText(f.description),
+    parentKey: f.parent?.key ?? null,
+    parentSummary: f.parent?.fields?.summary ?? null,
+    created: f.created ?? null,
+    updated: f.updated ?? null,
+    jiraUrl: `${host}/browse/${issue.key}`,
+  };
+}
+
 interface PreviewParams {
   startDate: string;
   endDate: string;

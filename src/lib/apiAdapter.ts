@@ -380,6 +380,17 @@ const routes: Route[] = [
       return r;
     },
   },
+  // Single-ticket live detail for the JiraTicketSlideOver audit view.
+  {
+    method: "GET",
+    re: /^\/api\/integrations\/jira\/ticket\/(?<key>[^/]+)$/,
+    handler: async ({ params }) => {
+      const r = await jiraProxy("ticket", { key: params.key });
+      if (r && r.__error) return { __status: r.__status || 500, error: r.__error };
+      if (r && r.ok === false) return { __status: 500, error: r.error || r.message || "Jira ticket fetch failed" };
+      return r;
+    },
+  },
 
   // ── GitHub integration (events/repos data; sync → github-sync Lambda) ──
   { method: "GET", re: /^\/api\/integrations\/github\/events$/, handler: async ({ query }) => githubEvents(query) },

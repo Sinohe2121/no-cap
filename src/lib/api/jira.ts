@@ -105,7 +105,7 @@ export async function getJiraLastSync(): Promise<any> {
  * Sync-Users read.
  */
 export async function jiraProxy(
-  action: "test" | "fields" | "sync" | "sync-users" | "preview" | "import",
+  action: "test" | "fields" | "sync" | "sync-users" | "preview" | "import" | "ticket",
   payload?: Record<string, any>,
 ): Promise<any> {
   let res: any;

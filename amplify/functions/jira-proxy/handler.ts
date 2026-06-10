@@ -11,7 +11,7 @@ Amplify.configure(resourceConfig, libraryOptions);
 const client = generateClient<Schema>();
 
 // Imported after configure so the operations receive a ready client.
-import { testConnection, fetchFields, syncTickets, syncUsers, previewImport, importTickets } from "./jira";
+import { testConnection, fetchFields, syncTickets, syncUsers, previewImport, importTickets, fetchTicket } from "./jira";
 
 export const handler: Schema["jiraProxy"]["functionHandler"] = async (event) => {
   const action = event.arguments.action;
@@ -41,6 +41,9 @@ export const handler: Schema["jiraProxy"]["functionHandler"] = async (event) => 
         break;
       case "import":
         result = await importTickets(client, payload);
+        break;
+      case "ticket":
+        result = await fetchTicket(client, payload);
         break;
       default:
         throw new Error(`Unknown jira action: ${action}`);

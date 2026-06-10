@@ -37,6 +37,7 @@ export default function ImportPeriodPage() {
     const [previewing, setPreviewing] = useState(false);
     const [importing, setImporting] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [previewWarning, setPreviewWarning] = useState<string | null>(null);
     const [previewTickets, setPreviewTickets] = useState<any[]>([]);
     const [missingCarryForwards, setMissingCarryForwards] = useState<{
         ticketId: string;
@@ -257,6 +258,7 @@ export default function ImportPeriodPage() {
             return;
         }
         setError(null);
+        setPreviewWarning(null);
         setPreviewing(true);
         try {
             const res = await fetch('/api/integrations/jira/preview', {
@@ -270,6 +272,7 @@ export default function ImportPeriodPage() {
             }
             const data = await res.json();
             setPreviewTickets(data.tickets);
+            setPreviewWarning(data.warning || null);
             setMissingCarryForwards(data.buckets?.missingCarryForwards || []);
             setPreviousPeriodLabel(data.previousPeriodLabel || null);
             setCustomFieldsConfig(data.customFieldsConfig || []);
@@ -516,6 +519,13 @@ export default function ImportPeriodPage() {
                     <div className="p-3 mt-5 rounded-lg flex items-start gap-2 text-sm" style={{ background: '#FFF5F5', color: '#FA4338' }}>
                         <AlertCircle className="w-4 h-4 mt-0.5" />
                         <span>{error}</span>
+                    </div>
+                )}
+
+                {previewWarning && (
+                    <div className="p-3 mt-5 rounded-lg flex items-start gap-2 text-sm" style={{ background: '#FFFBEB', color: '#B45309' }}>
+                        <AlertCircle className="w-4 h-4 mt-0.5" />
+                        <span>{previewWarning}</span>
                     </div>
                 )}
 
