@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { RefreshCw, Upload, CheckCircle, Github, Plus, ArrowUp, ArrowDown, GripVertical, Unlink, Link as LinkIcon, Users, AlertCircle, Eye, EyeOff, Zap, X as XIcon, Settings, WifiOff, Wifi, ArrowLeft } from 'lucide-react';
 
@@ -40,12 +40,6 @@ export default function IntegrationsPage() {
     // ── Jira User ID Sync state ──────────────────────────────────────────────
     const [jiraIdSyncing, setJiraIdSyncing] = useState(false);
     const [jiraIdSyncResult, setJiraIdSyncResult] = useState<string | null>(null);
-
-    // ── Payroll upload state ────────────────────────────────────────────────────
-    const [uploading, setUploading] = useState(false);
-    const [uploadResult, setUploadResult] = useState<string | null>(null);
-    const [dragging, setDragging] = useState(false);
-    const fileInputRef = useRef<HTMLInputElement>(null);
 
     // GitHub integration state
     const [ghRepos, setGhRepos] = useState<{ id: string; owner: string; name: string; projectId: string | null; isActive: boolean }[]>([]);
@@ -225,45 +219,6 @@ export default function IntegrationsPage() {
         setJiraProjectKeys(updated.join(','));
     };
 
-    // ── Payroll CSV ───────────────────────────────────────────────────────────
-    const processCsv = async (text: string) => {
-        setUploading(true);
-        setUploadResult(null);
-        try {
-            const lines = text.trim().split('\n');
-            const headers = lines[0].split(',').map((h) => h.trim().toLowerCase());
-            const data = lines.slice(1).map((line) => {
-                const values = line.split(',').map((v) => v.trim());
-                const row: Record<string, string> = {};
-                headers.forEach((h, i) => { row[h] = values[i] || ''; });
-                return row;
-            });
-            const res = await fetch('/api/integrations/payroll-upload', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ data }),
-            });
-            const result = await res.json();
-            setUploadResult(`✓ ${result.message}`);
-        } catch {
-            setUploadResult('✗ Upload failed');
-        } finally {
-            setUploading(false);
-        }
-    };
-
-    const handleFileUpload = async (file: File) => {
-        const text = await file.text();
-        await processCsv(text);
-    };
-
-    const onDrop = useCallback(async (e: React.DragEvent) => {
-        e.preventDefault();
-        setDragging(false);
-        const file = e.dataTransfer.files[0];
-        if (file) await handleFileUpload(file);
-    }, []); // eslint-disable-line
-
     // ── GitHub ────────────────────────────────────────────────────────────────
     const loadGhEvents = async (filter: string) => {
         const url = filter === 'ALL' ? '/api/integrations/github/events' : `/api/integrations/github/events?classification=${filter}`;
@@ -361,7 +316,7 @@ export default function IntegrationsPage() {
             </div>
 
             {/* Top row: Jira + Payroll */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-6">
+            <div className="grid grid-cols-1 gap-6 mb-6">
                 {/* Jira Integration */}
                 <div className="glass-card p-6" style={{ gridColumn: 'span 2' }}>
                     {/* Header */}
@@ -768,69 +723,6 @@ export default function IntegrationsPage() {
                     </div>
                 </div>
 
-                {/* Payroll Upload */}
-                <div className="glass-card p-6">
-                    <div className="flex items-center gap-3 mb-5">
-                        <div className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ background: '#EBF5EF' }}>
-                            <Upload className="w-5 h-5" style={{ color: '#21944E' }} />
-                        </div>
-                        <div>
-                            <h2 className="text-sm font-semibold" style={{ color: '#3F4450' }}>Payroll Upload</h2>
-                            <p className="text-xs" style={{ color: '#A4A9B6' }}>Update salaries via CSV file upload</p>
-                        </div>
-                    </div>
-
-                    <div
-                        className="rounded-xl border-2 border-dashed flex flex-col items-center justify-center gap-2 mb-4 transition-all"
-                        style={{
-                            borderColor: dragging ? '#21944E' : '#E2E4E9',
-                            background: dragging ? '#EBF5EF' : '#F6F6F9',
-                            minHeight: 100,
-                            cursor: 'pointer',
-                        }}
-                        onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
-                        onDragLeave={() => setDragging(false)}
-                        onDrop={onDrop}
-                        onClick={() => fileInputRef.current?.click()}
-                    >
-                        <Upload className="w-6 h-6" style={{ color: dragging ? '#21944E' : '#A4A9B6' }} />
-                        <p className="text-xs font-medium" style={{ color: '#717684' }}>
-                            {dragging ? 'Drop to upload' : 'Drag & drop CSV or click to browse'}
-                        </p>
-                        <p className="text-[10px]" style={{ color: '#A4A9B6' }}>email, monthlySalary, stockCompAllocation</p>
-                        <input
-                            ref={fileInputRef}
-                            type="file"
-                            accept=".csv"
-                            className="hidden"
-                            onChange={async (e) => {
-                                const file = e.target.files?.[0];
-                                if (file) await handleFileUpload(file);
-                            }}
-                        />
-                    </div>
-
-                    <div className="rounded-xl p-3 mb-4" style={{ background: '#FFF5F5', border: '1px solid rgba(250,67,56,0.15)' }}>
-                        <div className="flex items-start gap-2">
-                            <AlertCircle className="w-3.5 h-3.5 mt-0.5 flex-shrink-0" style={{ color: '#FA4338' }} />
-                            <p className="text-xs" style={{ color: '#717684' }}>
-                                Must include <span className="font-medium" style={{ color: '#3F4450' }}>email</span> to match developers.
-                            </p>
-                        </div>
-                    </div>
-
-                    {uploading && (
-                        <div className="flex items-center gap-2 text-sm" style={{ color: '#A4A9B6' }}>
-                            <Upload className="w-4 h-4 animate-bounce" /> Processing...
-                        </div>
-                    )}
-                    {uploadResult && (
-                        <div className="flex items-center gap-2 text-sm">
-                            <CheckCircle className="w-4 h-4" style={{ color: '#21944E' }} />
-                            <span style={{ color: '#21944E' }}>{uploadResult}</span>
-                        </div>
-                    )}
-                </div>
             </div>
 
             {/* GitHub Integration */}

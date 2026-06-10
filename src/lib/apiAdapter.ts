@@ -32,7 +32,7 @@ import { periodProjects } from "./api/wizard";
 import { form6765 } from "./api/rdCredit";
 import { auditAnomalies, auditPack, auditCommentary, asuReport } from "./api/audit";
 import { memosLiveData } from "./api/memosLiveData";
-import { payrollRegisterImport, payrollUpload, rosterCsv } from "./api/imports";
+import { payrollRegisterImport, rosterCsv } from "./api/imports";
 import { getLogo, search, sbcRegister } from "./api/misc";
 import { getLlmConfig, postLlmConfig, deleteLlmConfig, llmModels } from "./api/adminLlm";
 import { engineeringHealth } from "./api/engineeringHealth";
@@ -703,7 +703,6 @@ const routes: Route[] = [
   { method: "POST", re: /^\/api\/payroll-register\/import$/, handler: async ({ body }) => payrollRegisterImport(body) },
 
   // ── CSV imports (roster + payroll developer updates) ──
-  { method: "POST", re: /^\/api\/integrations\/payroll-upload$/, handler: async ({ body }) => payrollUpload(body) },
   { method: "POST", re: /^\/api\/integrations\/roster-csv$/, handler: async ({ body }) => rosterCsv(body as FormData) },
 
   // ── Accounting: period summary (GET), status (PATCH), close (POST → Lambda) ──

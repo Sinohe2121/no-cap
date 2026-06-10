@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /**
- * CSV import endpoints — ported from src/app/api/payroll-register/import,
- * integrations/payroll-upload, integrations/roster-csv. Writes go through the
+ * CSV import endpoints — ported from src/app/api/payroll-register/import
+ * and integrations/roster-csv. Writes go through the
  * Amplify client; upserts are list-then-write (no native upsert in DynamoDB).
  */
 import { client, listAll, configValue } from "./_shared";
@@ -12,12 +12,6 @@ async function inChunks<T>(items: T[], size: number, fn: (item: T) => Promise<vo
   for (let i = 0; i < items.length; i += size) {
     await Promise.all(items.slice(i, i + size).map(fn));
   }
-}
-
-async function findDeveloperByEmail(email: string): Promise<any | null> {
-  // Paginated filtered read — `limit: 1` + filter misses rows on DynamoDB
-  // (limit caps rows scanned before the filter runs; see _shared.ts).
-  return (await listAll(client.models.Developer, { filter: { email: { eq: email } } }))[0] ?? null;
 }
 
 // POST /api/payroll-register/import — { label, payDate, rows[] }
@@ -109,23 +103,6 @@ export async function payrollRegisterImport(body: any): Promise<any> {
   });
   const message = `Imported ${imported} entries${createdDevs ? `, created ${createdDevs} developers` : ""}, skipped ${skipped}`;
   return { message, imported, skipped, createdDevs, errors, payrollImportId: payrollImport!.id };
-}
-
-// POST /api/integrations/payroll-upload — { data[] } (updates existing developers)
-export async function payrollUpload(body: any): Promise<any> {
-  let updated = 0;
-  for (const row of body?.data ?? []) {
-    if (!row.email) continue;
-    const dev = await findDeveloperByEmail(String(row.email).toLowerCase());
-    if (!dev) continue;
-    const patch: any = { id: dev.id };
-    if (row.monthlySalary) patch.monthlySalary = row.monthlySalary;
-    if (row.stockCompAllocation) patch.stockCompAllocation = row.stockCompAllocation;
-    if (row.name) patch.name = row.name;
-    await client.models.Developer.update(patch);
-    updated++;
-  }
-  return { message: `Updated ${updated} developers`, count: updated };
 }
 
 // ── roster-csv (multipart FormData: preview a file, or import parsed rows) ──
