@@ -167,6 +167,102 @@ export async function forecast(): Promise<any> {
   };
 }
 
+// ── /api/reports/amort-forecast ──
+// 12-month forward amortization runoff from BOOKED assets: resolved tickets'
+// remaining straight-line schedules + legacy startingBalance layers, plus open
+// WIP (booked-but-unresolved allocations, assumed to start amortizing next
+// month) as its own series. Also returns the monthly cap-rate trend from
+// posted period rollups.
+export async function amortForecast(): Promise<any> {
+  const [tickets, projects, periods, ec] = await Promise.all([
+    listAll(client.models.JiraTicket),
+    listAll(client.models.Project),
+    listAll(client.models.AccountingPeriod),
+    loadEngineConfig(),
+  ]);
+  const round2 = (n: number) => Math.round(n * 100) / 100;
+  const now = new Date();
+  const start = new Date(now.getFullYear(), now.getMonth(), 1);
+  const months: { y: number; m: number }[] = [];
+  for (let i = 0; i < 12; i++) {
+    const d = new Date(start.getFullYear(), start.getMonth() + i, 1);
+    months.push({ y: d.getFullYear(), m: d.getMonth() + 1 });
+  }
+  const mkey = (y: number, m: number) => y * 12 + (m - 1);
+  const monthKeys = months.map((mm) => mkey(mm.y, mm.m));
+  const buckets = months.map(() => ({ booked: 0, legacy: 0, wip: 0 }));
+  let startNbv = 0;
+
+  for (const t of tickets) {
+    const alloc = t.allocatedAmount || 0;
+    if (alloc <= 0) continue;
+    const life = t.amortizationMonths ?? ec.defaultAmortLife;
+    if (life <= 0) continue;
+    const monthly = alloc / life;
+    if (t.resolutionDate) {
+      const rd = new Date(t.resolutionDate);
+      const startK = mkey(rd.getFullYear(), rd.getMonth() + 1) + 1; // month after resolution
+      const elapsedBefore = Math.min(Math.max(0, monthKeys[0] - startK), life);
+      startNbv += alloc - monthly * elapsedBefore;
+      for (let i = 0; i < months.length; i++) {
+        const idx = monthKeys[i] - startK;
+        if (idx >= 0 && idx < life) buckets[i].booked += monthly;
+      }
+    } else {
+      // Open WIP: booked but unresolved — model resolution this month, so
+      // amortization begins next month.
+      startNbv += alloc;
+      const startK = monthKeys[0] + 1;
+      for (let i = 0; i < months.length; i++) {
+        const idx = monthKeys[i] - startK;
+        if (idx >= 0 && idx < life) buckets[i].wip += monthly;
+      }
+    }
+  }
+
+  for (const p of projects) {
+    const remaining0 = Math.max(0, (p.startingBalance ?? 0) - (p.startingAmortization ?? 0));
+    if (remaining0 <= 0 || !p.launchDate) continue;
+    const life = p.amortizationMonths ?? ec.defaultAmortLife;
+    if (life <= 0) continue;
+    const monthly = remaining0 / life;
+    const ld = new Date(p.launchDate);
+    const startK = mkey(ld.getFullYear(), ld.getMonth() + 1) + 1;
+    const elapsedBefore = Math.min(Math.max(0, monthKeys[0] - startK), life);
+    startNbv += remaining0 - monthly * elapsedBefore;
+    for (let i = 0; i < months.length; i++) {
+      const idx = monthKeys[i] - startK;
+      if (idx >= 0 && idx < life) buckets[i].legacy += monthly;
+    }
+  }
+
+  let runningNbv = startNbv;
+  const runoff = months.map((mm, i) => {
+    const total = buckets[i].booked + buckets[i].legacy + buckets[i].wip;
+    runningNbv = Math.max(0, runningNbv - total);
+    return {
+      label: `${MONTH_ABBR[mm.m - 1]} ${String(mm.y).slice(2)}`,
+      booked: round2(buckets[i].booked),
+      legacy: round2(buckets[i].legacy),
+      wip: round2(buckets[i].wip),
+      total: round2(total),
+      nbv: round2(runningNbv),
+    };
+  });
+
+  const trend = [...periods]
+    .filter((p) => (p.totalCapitalized ?? 0) + (p.totalExpensed ?? 0) > 0)
+    .sort((a, b) => a.year - b.year || a.month - b.month)
+    .map((p) => ({
+      label: `${MONTH_ABBR[p.month - 1]} ${String(p.year).slice(2)}`,
+      capitalized: round2(p.totalCapitalized ?? 0),
+      expensed: round2(p.totalExpensed ?? 0),
+      capRate: (p.totalCapitalized ?? 0) / ((p.totalCapitalized ?? 0) + (p.totalExpensed ?? 0)),
+    }));
+
+  return { startNbv: round2(startNbv), runoff, trend };
+}
+
 // ── /api/reports/amortization-schedule ──
 export async function amortizationSchedule(query: URLSearchParams): Promise<any> {
   const projectId = query.get("projectId");
