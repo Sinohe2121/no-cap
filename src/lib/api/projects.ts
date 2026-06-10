@@ -110,15 +110,15 @@ export async function costByType(query: URLSearchParams): Promise<any> {
   const startParam = query.get("start") || query.get("startDate");
   const endParam = query.get("end") || query.get("endDate");
 
-  const [ec, developers, allImports, allEntries, allTickets, projects, qualifying] = await Promise.all([
+  const [ec, developers, allImports, allEntries, allTickets, projects] = await Promise.all([
     loadEngineConfig(),
     listAll(client.models.Developer, { filter: { isActive: { eq: true } } }),
     listAll(client.models.PayrollImport),
     listAll(client.models.PayrollEntry),
     listAll(client.models.JiraTicket),
     listAll(client.models.Project),
-    getQualifyingPeriodLabels(),
   ]);
+  const qualifying = await getQualifyingPeriodLabels(allImports, allTickets);
 
   const entriesByImport = new Map<string, any[]>();
   for (const e of allEntries) {

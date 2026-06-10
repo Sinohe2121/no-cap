@@ -589,35 +589,47 @@ const routes: Route[] = [
     re: /^\/api\/developers\/bulk-create$/,
     handler: async ({ body }) => {
       const rows: any[] = Array.isArray(body) ? body : body?.developers ?? [];
-      let created = 0;
+      let created = 0, skipped = 0;
       const errors: string[] = [];
-      for (const r of rows) {
+      // Skip rows whose email already exists — a retried "Add & Import" used to
+      // create the same developers twice (DynamoDB enforces no uniqueness).
+      const existingEmails = new Set(
+        (await listAll(client.models.Developer)).map((d: any) => String(d.email).trim().toLowerCase()),
+      );
+      const seen = new Set<string>();
+      const toCreate = rows.filter((r) => {
         const email = String(r?.email || "").trim().toLowerCase();
-        if (!email) {
-          errors.push(`Skipped a row with no email`);
-          continue;
-        }
-        // Developer requires name/email/role — the modal only sends name+email,
-        // so fill role with a default. jiraUserId is a GSI key, so only set it
-        // when non-empty (sparse index); DynamoDB rejects "" for index keys.
-        const jiraUserId = String(r?.jiraUserId || "").trim();
-        const res: any = await client.models.Developer.create({
-          name: String(r?.name || email.split("@")[0]).trim(),
-          email,
-          ...(jiraUserId ? { jiraUserId } : {}),
-          role: String(r?.role || "ENG").toUpperCase(),
-          monthlySalary: Number(r?.monthlySalary) || 0,
-          fringeBenefitRate: Number(r?.fringeBenefitRate) || 0.25,
-          stockCompAllocation: Number(r?.stockCompAllocation) || 0,
-          isActive: true,
-        });
-        if (res?.errors?.length) {
-          errors.push(`${email}: ${res.errors.map((e: any) => e?.message).filter(Boolean).join("; ")}`);
-        } else if (res?.data) {
-          created++;
-        }
+        if (!email) { errors.push("Skipped a row with no email"); return false; }
+        if (existingEmails.has(email) || seen.has(email)) { skipped++; return false; }
+        seen.add(email);
+        return true;
+      });
+      // Parallel chunks — one serial round-trip per row made big rosters crawl.
+      for (let i = 0; i < toCreate.length; i += 25) {
+        await Promise.all(toCreate.slice(i, i + 25).map(async (r) => {
+          const email = String(r?.email || "").trim().toLowerCase();
+          // Developer requires name/email/role — the modal only sends name+email,
+          // so fill role with a default. jiraUserId is a GSI key, so only set it
+          // when non-empty (sparse index); DynamoDB rejects "" for index keys.
+          const jiraUserId = String(r?.jiraUserId || "").trim();
+          const res: any = await client.models.Developer.create({
+            name: String(r?.name || email.split("@")[0]).trim(),
+            email,
+            ...(jiraUserId ? { jiraUserId } : {}),
+            role: String(r?.role || "ENG").toUpperCase(),
+            monthlySalary: Number(r?.monthlySalary) || 0,
+            fringeBenefitRate: Number(r?.fringeBenefitRate) || 0.25,
+            stockCompAllocation: Number(r?.stockCompAllocation) || 0,
+            isActive: true,
+          });
+          if (res?.errors?.length) {
+            errors.push(`${email}: ${res.errors.map((e: any) => e?.message).filter(Boolean).join("; ")}`);
+          } else if (res?.data) {
+            created++;
+          }
+        }));
       }
-      return { created, errors };
+      return { created, skipped, errors };
     },
   },
   { method: "GET", re: /^\/api\/developers\/(?<id>[^/]+)$/, handler: async ({ params }) => getDeveloper(params.id) },

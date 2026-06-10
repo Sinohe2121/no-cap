@@ -99,13 +99,16 @@ export async function listPeriods(): Promise<any> {
 export async function getJournalEntry(id: string): Promise<any> {
   const entry = (await client.models.JournalEntry.get({ id })).data;
   if (!entry) throw Object.assign(new Error("Entry not found"), { status: 404 });
-  const [project, period, audits, tickets] = await Promise.all([
+  const [project, period, audits] = await Promise.all([
     entry.projectId ? client.models.Project.get({ id: entry.projectId }).then((r: any) => r.data) : Promise.resolve(null),
     client.models.AccountingPeriod.get({ id: entry.periodId }).then((r: any) => r.data),
     listAll(client.models.AuditTrail, { filter: { journalEntryId: { eq: id } } }),
-    listAll(client.models.JiraTicket),
   ]);
-  const ticketById = new Map(tickets.map((t) => [t.id, t]));
+  // Fetch only the tickets this entry's trails reference — opening one audit
+  // modal used to download the ENTIRE JiraTicket table.
+  const ticketIds = Array.from(new Set(audits.map((a) => a.jiraTicketId)));
+  const ticketRows = await Promise.all(ticketIds.map((tid) => client.models.JiraTicket.get({ id: tid }).then((r: any) => r.data)));
+  const ticketById = new Map(ticketRows.filter(Boolean).map((t: any) => [t.id, t]));
   const sortedAudits = [...audits]
     .sort((a, b) => (b.allocatedAmount ?? 0) - (a.allocatedAmount ?? 0))
     .map((at) => ({ ...at, jiraTicket: ticketById.get(at.jiraTicketId) ?? null }));

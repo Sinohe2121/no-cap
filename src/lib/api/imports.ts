@@ -6,6 +6,14 @@
  */
 import { client, listAll, configValue } from "./_shared";
 
+/** Run fn over items in parallel chunks — a 300-row payroll CSV written
+ *  sequentially is 300+ serial round-trips (tens of seconds, no progress). */
+async function inChunks<T>(items: T[], size: number, fn: (item: T) => Promise<void>): Promise<void> {
+  for (let i = 0; i < items.length; i += size) {
+    await Promise.all(items.slice(i, i + size).map(fn));
+  }
+}
+
 async function findDeveloperByEmail(email: string): Promise<any | null> {
   // Paginated filtered read — `limit: 1` + filter misses rows on DynamoDB
   // (limit caps rows scanned before the filter runs; see _shared.ts).
@@ -45,11 +53,17 @@ export async function payrollRegisterImport(body: any): Promise<any> {
 
   let imported = 0, skipped = 0, createdDevs = 0;
   const errors: string[] = [];
+  // Deduplicate by email up front (last row wins, matching the old sequential
+  // update-in-place behavior) so the parallel chunks below can't double-create.
+  const rowByEmail = new Map<string, any>();
   for (const row of rows ?? []) {
     const email = (row.email || "").trim().toLowerCase();
+    if (!email) { skipped++; continue; }
+    rowByEmail.set(email, row);
+  }
+  await inChunks(Array.from(rowByEmail.entries()), 25, async ([email, row]) => {
     const grossSalary = parseFloat(String(row.grossSalary).replace(/[$,\s]/g, "")) || 0;
     const sbcAmount = parseFloat(String(row.sbcAmount || "0").replace(/[$,\s]/g, "")) || 0;
-    if (!email) { skipped++; continue; }
 
     // Self-healing: if a developer isn't on the roster, create the profile from
     // the CSV row rather than failing. Developer requires name/email/jiraUserId/
@@ -75,7 +89,7 @@ export async function payrollRegisterImport(body: any): Promise<any> {
         const msg = res?.errors?.map((e: any) => e?.message).filter(Boolean).join("; ") || "create returned no data";
         errors.push(`Could not create developer ${email}: ${msg}`);
         skipped++;
-        continue;
+        return;
       }
       developer = res.data;
       devByEmail.set(email, developer);
@@ -84,15 +98,15 @@ export async function payrollRegisterImport(body: any): Promise<any> {
 
     const existing = entryByDev.get(developer.id);
     if (existing) {
-      await client.models.PayrollEntry.update({ id: existing.id, grossSalary, sbcAmount });
+      const res: any = await client.models.PayrollEntry.update({ id: existing.id, grossSalary, sbcAmount });
+      if (res?.errors?.length) { errors.push(`Could not update entry for ${email}`); skipped++; return; }
     } else {
-      const created = (await client.models.PayrollEntry.create({ developerId: developer.id, payrollImportId: payrollImport!.id, grossSalary, sbcAmount })).data;
-      // Track the new entry so a duplicate CSV row for the same person updates
-      // it instead of creating a second entry (which would double their salary).
-      if (created) entryByDev.set(developer.id, created);
+      const res: any = await client.models.PayrollEntry.create({ developerId: developer.id, payrollImportId: payrollImport!.id, grossSalary, sbcAmount });
+      if (res?.errors?.length || !res?.data) { errors.push(`Could not create entry for ${email}`); skipped++; return; }
+      entryByDev.set(developer.id, res.data);
     }
     imported++;
-  }
+  });
   const message = `Imported ${imported} entries${createdDevs ? `, created ${createdDevs} developers` : ""}, skipped ${skipped}`;
   return { message, imported, skipped, createdDevs, errors, payrollImportId: payrollImport!.id };
 }

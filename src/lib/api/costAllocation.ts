@@ -7,11 +7,12 @@
 import { client, listAll, isTicketActiveInPeriod, getQualifyingPeriodLabels, computeLoadedCost, loadEngineConfig, makeAppliedSP } from "./_shared";
 
 export async function ticketMatrix(): Promise<any> {
-  const [ec, imports, entries, developers, tickets, projects, qualifying] = await Promise.all([
+  const [ec, imports, entries, developers, tickets, projects] = await Promise.all([
     loadEngineConfig(),
     listAll(client.models.PayrollImport), listAll(client.models.PayrollEntry), listAll(client.models.Developer),
-    listAll(client.models.JiraTicket), listAll(client.models.Project), getQualifyingPeriodLabels(),
+    listAll(client.models.JiraTicket), listAll(client.models.Project),
   ]);
+  const qualifying = await getQualifyingPeriodLabels(imports, tickets);
   const globalFringeRate = ec.fringeRate;
   const appliedSP = makeAppliedSP(ec);
   const devById = new Map(developers.map((d) => [d.id, d]));
@@ -67,15 +68,15 @@ export async function ticketMatrix(): Promise<any> {
 }
 
 async function loadShared() {
-  const [ec, developers, imports, entries, tickets, projects, qualifying] = await Promise.all([
+  const [ec, developers, imports, entries, tickets, projects] = await Promise.all([
     loadEngineConfig(),
     listAll(client.models.Developer, { filter: { isActive: { eq: true } } }),
     listAll(client.models.PayrollImport),
     listAll(client.models.PayrollEntry),
     listAll(client.models.JiraTicket),
     listAll(client.models.Project),
-    getQualifyingPeriodLabels(),
   ]);
+  const qualifying = await getQualifyingPeriodLabels(imports, tickets);
   const globalFringeRate = ec.fringeRate;
   const projById = new Map(projects.map((p) => [p.id, p]));
   const devIds = new Set(developers.map((d) => d.id));

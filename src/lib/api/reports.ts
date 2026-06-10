@@ -304,8 +304,7 @@ export async function periodComparison(query: URLSearchParams): Promise<any> {
   const bStart = query.get("periodBStart"), bEnd = query.get("periodBEnd");
   if (!aStart || !aEnd || !bStart || !bEnd) throw new Error("All 4 period params required");
 
-  const [qualifying, allTickets, projects, developers, audits, periods, journals, imports, entries, overrides, ec] = await Promise.all([
-    getQualifyingPeriodLabels(),
+  const [allTickets, projects, developers, audits, periods, journals, imports, entries, overrides, ec] = await Promise.all([
     listAll(client.models.JiraTicket),
     listAll(client.models.Project),
     listAll(client.models.Developer),
@@ -317,6 +316,7 @@ export async function periodComparison(query: URLSearchParams): Promise<any> {
     listAll(client.models.AmortizationOverride),
     loadEngineConfig(),
   ]);
+  const qualifying = await getQualifyingPeriodLabels(imports, allTickets);
   const projById = new Map(projects.map((p) => [p.id, p]));
   const devById = new Map(developers.map((d) => [d.id, d]));
   // Labor cost only (cap + expense allocations) — amortization audit rows are

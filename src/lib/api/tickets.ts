@@ -107,15 +107,20 @@ export async function listTickets(query: URLSearchParams): Promise<any> {
 export async function getTicket(id: string): Promise<any> {
   const ticket = (await client.models.JiraTicket.get({ id })).data;
   if (!ticket) throw Object.assign(new Error("Ticket not found"), { status: 404 });
-  const [audits, project, assignee, journals, periods] = await Promise.all([
+  const [audits, project, assignee] = await Promise.all([
     listAll(client.models.AuditTrail, { filter: { jiraTicketId: { eq: id } } }),
     ticket.projectId ? client.models.Project.get({ id: ticket.projectId }).then((r: any) => r.data) : Promise.resolve(null),
     ticket.assigneeId ? client.models.Developer.get({ id: ticket.assigneeId }).then((r: any) => r.data) : Promise.resolve(null),
-    listAll(client.models.JournalEntry),
-    listAll(client.models.AccountingPeriod),
   ]);
-  const periodById = new Map(periods.map((p) => [p.id, p]));
-  const journalById = new Map(journals.map((j) => [j.id, j]));
+  // Fetch only the journal entries (and their periods) this ticket's trails
+  // reference — one detail page used to scan the full JournalEntry +
+  // AccountingPeriod tables to label a handful of rows.
+  const jeIds = Array.from(new Set(audits.map((a) => a.journalEntryId)));
+  const jeRows = (await Promise.all(jeIds.map((jid) => client.models.JournalEntry.get({ id: jid }).then((r: any) => r.data)))).filter(Boolean);
+  const journalById = new Map(jeRows.map((j: any) => [j.id, j]));
+  const periodIds = Array.from(new Set(jeRows.map((j: any) => j.periodId).filter(Boolean)));
+  const periodRows = (await Promise.all(periodIds.map((pid) => client.models.AccountingPeriod.get({ id: pid }).then((r: any) => r.data)))).filter(Boolean);
+  const periodById = new Map(periodRows.map((p: any) => [p.id, p]));
 
   // Capitalized amount = CAPITALIZATION audit rows only (amortization/expense
   // rows on the same ticket are history, not cost basis).

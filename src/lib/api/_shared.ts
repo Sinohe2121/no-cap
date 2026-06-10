@@ -96,11 +96,13 @@ export function periodLabelsThrough(targetYear: number, targetMonth: number, loo
   return labels;
 }
 
-/** Payroll labels that ALSO have a Jira ticket import (qualifying periods). */
-export async function getQualifyingPeriodLabels(): Promise<Set<string>> {
+/** Payroll labels that ALSO have a Jira ticket import (qualifying periods).
+ *  Pass already-fetched imports/tickets when the caller has them — most pages
+ *  fetch both tables anyway, and this used to re-scan them a second time. */
+export async function getQualifyingPeriodLabels(prefetchedImports?: any[], prefetchedTickets?: any[]): Promise<Set<string>> {
   const [imports, tickets] = await Promise.all([
-    listAll(client.models.PayrollImport),
-    listAll(client.models.JiraTicket),
+    prefetchedImports ?? listAll(client.models.PayrollImport),
+    prefetchedTickets ?? listAll(client.models.JiraTicket),
   ]);
   const ticketLabels = new Set(tickets.map((t) => t.importPeriod).filter(Boolean));
   const out = new Set<string>();

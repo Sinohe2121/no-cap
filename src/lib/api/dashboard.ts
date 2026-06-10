@@ -31,7 +31,6 @@ export async function dashboardHandler(query: URLSearchParams): Promise<any> {
     allEntries,
     allTickets,
     accountingPeriods,
-    qualifyingPeriods,
   ] = await Promise.all([
     listAll(client.models.Project),
     loadEngineConfig(),
@@ -40,8 +39,9 @@ export async function dashboardHandler(query: URLSearchParams): Promise<any> {
     listAll(client.models.PayrollEntry),
     listAll(client.models.JiraTicket),
     listAll(client.models.AccountingPeriod),
-    getQualifyingPeriodLabels(),
   ]);
+  // Reuse the tables already in hand — this used to re-scan both.
+  const qualifyingPeriods = await getQualifyingPeriodLabels(allImports, allTickets);
 
   // Attach entries to imports + sort by payDate asc
   const entriesByImport = new Map<string, any[]>();
