@@ -110,7 +110,11 @@ export async function jiraProxy(
 ): Promise<any> {
   let res: any;
   try {
-    res = await client.mutations.jiraProxy(payload === undefined ? { action } : { action, payload });
+    // AWSJSON arguments must be sent as a JSON *string* (same as the bambooHr
+    // rows arg) — passing a raw object makes AppSync reject the variable.
+    res = await client.mutations.jiraProxy(
+      payload === undefined ? { action } : { action, payload: JSON.stringify(payload) },
+    );
   } catch (e: any) {
     const msg = e?.message || "Jira request failed (client error)";
     return { ok: false, message: msg, error: msg };
