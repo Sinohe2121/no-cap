@@ -40,6 +40,7 @@ const JIRA_KEYS = [
   "jira_sync_days",
   "jira_last_sync",
   "jira_custom_fields",
+  "jira_story_points_field",
 ];
 
 const SAFE_LABEL: Record<string, string> = {
@@ -50,6 +51,7 @@ const SAFE_LABEL: Record<string, string> = {
   jira_sync_days: "Sync Window (days)",
   jira_last_sync: "Last Sync",
   jira_custom_fields: "Import Columns",
+  jira_story_points_field: "Story Points Field ID",
 };
 
 /** GET /api/integrations/jira-config — current config with the token masked. */

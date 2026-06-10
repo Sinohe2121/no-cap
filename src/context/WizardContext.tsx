@@ -86,7 +86,11 @@ export function WizardProvider({ children }: { children: React.ReactNode }) {
                     && prev.period.year === suggestion.year) {
                     return prev;
                 }
-                const next = { ...prev, period: suggestion };
+                // The period actually changed → completed steps belong to the
+                // OLD period. Keeping them let the resume chip say "Step 3 of
+                // 4" for a month nothing was imported for, with the engine's
+                // readiness gate as the only backstop.
+                const next = { ...prev, period: suggestion, completed: [], currentStep: 'payroll' as WizardStep };
                 try {
                     if (typeof window !== 'undefined') {
                         const { visible: _v, ...rest } = next;
@@ -127,9 +131,15 @@ export function WizardProvider({ children }: { children: React.ReactNode }) {
     }, []);
 
     const setPeriod = useCallback(
-        (p: PeriodTarget, opts?: { auto?: boolean }) => update({
-            period: p,
-            periodAuto: opts?.auto ?? true,
+        (p: PeriodTarget, opts?: { auto?: boolean }) => update(prev => {
+            const changed = !prev.period || prev.period.month !== p.month || prev.period.year !== p.year;
+            return {
+                period: p,
+                periodAuto: opts?.auto ?? true,
+                // Progress is per-period — switching months must not carry
+                // "completed" steps from the old period forward.
+                ...(changed ? { completed: [] as WizardStep[], currentStep: 'payroll' as WizardStep } : {}),
+            };
         }),
         [update],
     );

@@ -5,6 +5,7 @@ import { Amplify } from "aws-amplify";
 import { generateClient } from "aws-amplify/data";
 import type { Schema } from "../../data/resource";
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { classifyPr } from "../github-sync/sync";
 
 const { resourceConfig, libraryOptions } = await getAmplifyDataClientConfig(env);
 Amplify.configure(resourceConfig, libraryOptions);
@@ -91,15 +92,15 @@ export const handler = async (event: FnUrlEvent): Promise<FnUrlResult> => {
       name: { eq: repoName },
     });
 
-    let classification = "UNCLASSIFIED";
+    // Shared rule with github-sync — the two paths previously classified the
+    // same PR in opposite ways and re-flipped each other's rows.
+    let project: { isCapitalizable?: boolean | null } | null = null;
     let projectId: string | null = null;
     if (repo?.projectId) {
-      const project = (await client.models.Project.get({ id: repo.projectId })).data;
-      classification = project?.isCapitalizable && mergedAt ? "CAPITALIZE" : "EXPENSE";
-      projectId = repo.projectId;
-    } else if (mergedAt) {
-      classification = "EXPENSE";
+      project = (await client.models.Project.get({ id: repo.projectId })).data;
+      projectId = project ? repo.projectId : null;
     }
+    const classification = classifyPr(!!mergedAt, project);
 
     // Upsert by githubId (no native upsert in Amplify Data → list-then-write)
     const githubId = `${repoOwner}/${repoName}#${pr.number}`;
