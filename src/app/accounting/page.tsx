@@ -5,7 +5,7 @@ import Link from 'next/link';
 import {
     Calculator, BarChart2, RefreshCw,
     GitCompareArrows, Package, FileText, FlaskConical,
-    Loader2,
+    Loader2, ShieldCheck,
 } from 'lucide-react';
 import { usePeriod } from '@/context/PeriodContext';
 
@@ -64,6 +64,13 @@ const TOOLS = [
         iconBg: '#EBF5EF', iconColor: '#21944E', accentColor: '#21944E',
         title: 'R&D Credit',
         description: 'Maximize your R&D tax credit with comprehensive calculations',
+    },
+    {
+        href: '/auditor-portal',
+        icon: ShieldCheck,
+        iconBg: '#F0EAF8', iconColor: '#4141A2', accentColor: '#4141A2',
+        title: 'Auditor Portal',
+        description: 'Read-only tie-outs, drill-downs, and control evidence — exportable as a self-contained package',
     },
 ];
 

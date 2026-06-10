@@ -42,6 +42,7 @@ import { githubEvents, githubRepos, addGithubRepo, deleteGithubRepo, patchGithub
 import { logicFlow } from "./api/logicFlow";
 import { getIntacctConfig, saveIntacctConfig, intacctExport } from "./api/intacct";
 import { auditExport } from "./api/auditExport";
+import { auditorPackage } from "./api/auditorPackage";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -516,6 +517,7 @@ const routes: Route[] = [
   { method: "GET", re: /^\/api\/audit\/asu-report$/, handler: async () => asuReport() },
   { method: "GET", re: /^\/api\/logic-flow$/, handler: async () => logicFlow() },
   { method: "GET", re: /^\/api\/audit\/export$/, handler: async ({ query }) => auditExport(query) },
+  { method: "GET", re: /^\/api\/auditor\/package$/, handler: async ({ query }) => auditorPackage(query) },
 
   // ── AI flux/variance analysis → flux-analysis Lambda ──
   {

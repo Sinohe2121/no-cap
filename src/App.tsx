@@ -54,6 +54,7 @@ const PayrollRegister = lazy(() => import("@/app/developers/payroll-register/pag
 const PayrollRegisterDetail = lazy(() => import("@/app/developers/payroll-register/[id]/page"));
 
 const AuditPackage = lazy(() => import("@/app/audit-package/page"));
+const AuditorPortal = lazy(() => import("@/app/auditor-portal/page"));
 const AuditPackageLogicFlow = lazy(() => import("@/app/audit-package/logic-flow/page"));
 
 export default function App() {
@@ -116,6 +117,7 @@ export default function App() {
             <Route path="/developers/payroll-register/:id" element={<PayrollRegisterDetail />} />
 
             <Route path="/audit-package" element={<AuditPackage />} />
+            <Route path="/auditor-portal" element={<AuditorPortal />} />
             <Route path="/audit-package/logic-flow" element={<AuditPackageLogicFlow />} />
 
             <Route path="*" element={<Navigate to="/dashboard" replace />} />
