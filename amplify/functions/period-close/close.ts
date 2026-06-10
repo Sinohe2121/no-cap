@@ -44,6 +44,14 @@ async function listAll(model: any, options: Record<string, any> = {}): Promise<a
   } while (nextToken);
   return out;
 }
+
+/** Run fn over items in parallel chunks of `size`. Sequential per-row writes
+ *  for 1000+-ticket periods blow AppSync's hard 30s resolver cap. */
+async function inChunks<T>(items: T[], size: number, fn: (item: T) => Promise<void>): Promise<void> {
+  for (let i = 0; i < items.length; i += size) {
+    await Promise.all(items.slice(i, i + size).map(fn));
+  }
+}
 async function configVal(client: any, key: string): Promise<string | null> {
   return (await client.models.GlobalConfig.list({ filter: { key: { eq: key } }, limit: 1 })).data?.[0]?.value ?? null;
 }
@@ -105,15 +113,16 @@ export async function closePeriod(client: any, month: number, year: number): Pro
   const capJEIds = new Set(existingCap.map((e: any) => e.id));
   const ticketReversal: Record<string, number> = {};
   for (const at of allAudits) if (capJEIds.has(at.journalEntryId)) ticketReversal[at.jiraTicketId] = (ticketReversal[at.jiraTicketId] || 0) + at.allocatedAmount;
-  for (const [tid, amt] of Object.entries(ticketReversal)) {
+  await inChunks(Object.entries(ticketReversal), 40, async ([tid, amt]) => {
     const t = (await m.JiraTicket.get({ id: tid })).data;
-    if (!t) continue;
+    if (!t) return;
     const newAmount = Math.max(0, (t.allocatedAmount || 0) - amt);
     await m.JiraTicket.update({ id: tid, allocatedAmount: newAmount, ...(newAmount <= 0 ? { firstCapitalizedDate: null } : {}) });
-  }
+  });
   // delete prior audit trails + journal entries for the period
-  for (const at of allAudits) if (periodJEIds.has(at.journalEntryId)) await m.AuditTrail.delete({ id: at.id });
-  for (const e of periodJEs) await m.JournalEntry.delete({ id: e.id });
+  const periodAudits = allAudits.filter((at: any) => periodJEIds.has(at.journalEntryId));
+  await inChunks(periodAudits, 40, async (at: any) => { await m.AuditTrail.delete({ id: at.id }); });
+  await inChunks(periodJEs, 40, async (e: any) => { await m.JournalEntry.delete({ id: e.id }); });
 
   // ── STEP 1: developer-level costs ──
   const costResults = await calculatePeriodCosts(client, month, year);
@@ -151,6 +160,10 @@ export async function closePeriod(client: any, month: number, year: number): Pro
   const appliedSP = (t: any) => (t.storyPoints > 0 ? t.storyPoints : t.issueType.toUpperCase() === "BUG" ? bugSpFallback : otherSpFallback);
 
   // ── STEP 2: capitalization entries ──
+  // Audit-trail rows are COLLECTED here and bulk-created in parallel chunks
+  // after all JEs exist — one row per ticket per JE, the dominant write volume
+  // (sequential creates for a 1500+-ticket period alone exceed the 30s cap).
+  const pendingAudits: any[] = [];
   const ticketUpdates: { id: string; allocation: number; amortMonths: number; firstCap: boolean }[] = [];
   const projInc: Record<string, number> = {};
   for (const [projectId, amount] of Object.entries(projectCaps)) {
@@ -164,22 +177,22 @@ export async function closePeriod(client: any, month: number, year: number): Pro
       const localPoints = capTickets.reduce((s, t) => s + appliedSP(t), 0);
       for (const ticket of capTickets) {
         const alloc = localPoints > 0 ? proj.amount * (appliedSP(ticket) / localPoints) : 0;
-        await m.AuditTrail.create({ journalEntryId: entry.id, jiraTicketId: ticket.id, developerName: r.developerName, ticketId: ticket.ticketId, allocatedAmount: alloc });
+        pendingAudits.push({ journalEntryId: entry.id, jiraTicketId: ticket.id, developerName: r.developerName, ticketId: ticket.ticketId, allocatedAmount: alloc });
         ticketUpdates.push({ id: ticket.id, allocation: alloc, amortMonths: projectAmortMap.get(projectId) ?? 36, firstCap: !ticket.firstCapitalizedDate });
       }
     }
     projInc[projectId] = (projInc[projectId] || 0) + amount;
   }
-  // apply ticket + project rollups (read-modify-write)
-  for (const u of ticketUpdates) {
+  // apply ticket + project rollups (read-modify-write, parallel chunks)
+  await inChunks(ticketUpdates, 40, async (u) => {
     const t = (await m.JiraTicket.get({ id: u.id })).data;
-    if (!t) continue;
+    if (!t) return;
     await m.JiraTicket.update({ id: u.id, allocatedAmount: (t.allocatedAmount || 0) + u.allocation, amortizationMonths: u.amortMonths, ...(u.firstCap ? { firstCapitalizedDate: startDate.toISOString() } : {}) });
-  }
-  for (const [pid, amt] of Object.entries(projInc)) {
+  });
+  await inChunks(Object.entries(projInc), 10, async ([pid, amt]) => {
     const proj = (await m.Project.get({ id: pid })).data;
     if (proj) await m.Project.update({ id: pid, accumulatedCost: (proj.accumulatedCost ?? 0) + amt });
-  }
+  });
 
   // ── STEP 3: expense entries ──
   for (const [projectId, amount] of Object.entries(projectBugExps)) {
@@ -191,7 +204,7 @@ export async function closePeriod(client: any, month: number, year: number): Pro
       if (!proj) continue;
       const bugTickets = (ticketLookup.get(`${projectId}::${r.developerId}`) ?? []).filter((t) => t.issueType.toUpperCase() === "BUG");
       const pts = bugTickets.reduce((s, t) => s + appliedSP(t), 0);
-      for (const ticket of bugTickets) await m.AuditTrail.create({ journalEntryId: entry.id, jiraTicketId: ticket.id, developerName: r.developerName, ticketId: ticket.ticketId, allocatedAmount: pts > 0 ? proj.bugAmount * (appliedSP(ticket) / pts) : 0 });
+      for (const ticket of bugTickets) pendingAudits.push({ journalEntryId: entry.id, jiraTicketId: ticket.id, developerName: r.developerName, ticketId: ticket.ticketId, allocatedAmount: pts > 0 ? proj.bugAmount * (appliedSP(ticket) / pts) : 0 });
     }
   }
   for (const [projectId, amount] of Object.entries(projectTaskExps)) {
@@ -205,7 +218,7 @@ export async function closePeriod(client: any, month: number, year: number): Pro
         if (!proj) continue;
         const taskTickets = (ticketLookup.get(`${projectId}::${r.developerId}`) ?? []).filter((t) => t.issueType.toUpperCase() !== "BUG");
         const pts = taskTickets.reduce((s, t) => s + appliedSP(t), 0);
-        for (const ticket of taskTickets) await m.AuditTrail.create({ journalEntryId: entry.id, jiraTicketId: ticket.id, developerName: r.developerName, ticketId: ticket.ticketId, allocatedAmount: pts > 0 ? proj.taskAmount * (appliedSP(ticket) / pts) : 0 });
+        for (const ticket of taskTickets) pendingAudits.push({ journalEntryId: entry.id, jiraTicketId: ticket.id, developerName: r.developerName, ticketId: ticket.ticketId, allocatedAmount: pts > 0 ? proj.taskAmount * (appliedSP(ticket) / pts) : 0 });
       }
     }
   }
@@ -232,8 +245,11 @@ export async function closePeriod(client: any, month: number, year: number): Pro
   for (const [projectId, { amount, projectName, ticketDetails }] of Object.entries(projectAmortCharges)) {
     if (amount <= 0) continue;
     const entry = (await m.JournalEntry.create({ entryType: ENTRY_TYPES.AMORTIZATION, debitAccount: ACCOUNTS.AMORTIZATION_EXPENSE, creditAccount: ACCOUNTS.ACCUMULATED_AMORT, amount, description: `Monthly amortization for ${projectName} (ticket-level)`, periodId: period.id, projectId })).data;
-    for (const td of ticketDetails) await m.AuditTrail.create({ journalEntryId: entry.id, jiraTicketId: td.ticketDbId, developerName: "Amortization", ticketId: td.ticketId, allocatedAmount: td.monthlyAmort });
+    for (const td of ticketDetails) pendingAudits.push({ journalEntryId: entry.id, jiraTicketId: td.ticketDbId, developerName: "Amortization", ticketId: td.ticketId, allocatedAmount: td.monthlyAmort });
   }
+
+  // Bulk-create ALL collected audit-trail rows in parallel chunks.
+  await inChunks(pendingAudits, 40, async (row) => { await m.AuditTrail.create(row); });
 
   // ── STEP 5: legacy project-level amortization ──
   const legacyProjects = allProjects.filter((p: any) => (p.startingBalance ?? 0) > 0 && p.launchDate && (p.amortizationMonths ?? 0) > 0);
