@@ -112,7 +112,17 @@ export default function Step2Jira() {
             setMissingCarryForwards(data.buckets?.missingCarryForwards || []);
             setPreviousPeriodLabel(data.previousPeriodLabel || null);
             setCustomFieldsConfig(data.customFieldsConfig || []);
-            setColumnFilters({});
+            // Pre-fill last month's saved column filters (parity with the
+            // standalone import page — the wizard used to discard them).
+            if (data.previousPeriodFilters && typeof data.previousPeriodFilters === 'object') {
+                const restored: Record<string, Set<string>> = {};
+                for (const [col, vals] of Object.entries(data.previousPeriodFilters)) {
+                    if (Array.isArray(vals)) restored[col] = new Set(vals as string[]);
+                }
+                setColumnFilters(restored);
+            } else {
+                setColumnFilters({});
+            }
             setOpenFilterColumn(null);
             setBucketFilter('all');
             setSelectedIds(new Set(arr.filter(t => t.importable).map(t => t.ticketId)));
@@ -218,13 +228,25 @@ export default function Step2Jira() {
         setImporting(true);
         setError(null);
         try {
+            // Persist the active column filters keyed to this period so next
+            // month's preview can pre-fill them (parity with the standalone page).
+            const serializedFilters = Object.fromEntries(
+                Object.entries(columnFilters).map(([col, vals]) => [col, Array.from(vals)]),
+            );
             const res = await fetch('/api/integrations/jira/import', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ tickets: ticketsToImport, importPeriod: period.label }),
+                body: JSON.stringify({ tickets: ticketsToImport, importPeriod: period.label, columnFilters: serializedFilters }),
             });
-            if (!res.ok) throw new Error((await res.json()).error || 'Import failed');
-            setImportedCount(ticketsToImport.length);
+            const data = await res.json().catch(() => ({}));
+            if (!res.ok) throw new Error(data.error || 'Import failed');
+            // Surface partial failures — a 2xx with failedCount > 0 used to be
+            // reported as a fully successful import.
+            const written = (data.importedCount ?? 0) + (data.updatedCount ?? 0);
+            setImportedCount(written || ticketsToImport.length);
+            if ((data.failedCount ?? 0) > 0) {
+                setError(`${data.failedCount} ticket(s) failed to write — ${data.errors?.[0] ?? 'see logs'}. The rest were imported; re-run the import to retry the failures.`);
+            }
             setPhase('imported');
             markCompleted('jira');
         } catch (e: unknown) {

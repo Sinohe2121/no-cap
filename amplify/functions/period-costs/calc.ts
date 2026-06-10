@@ -92,6 +92,29 @@ export function classifyTicket(
   return decision;
 }
 
+/**
+ * Full period classification: rule-based classifyTicket PLUS the ASU 2025-06
+ * management-authorization / probable-to-complete gates. The allocation,
+ * journal-entry audit-trail attribution, and amortization paths must all share
+ * THIS function — re-deriving classification without the ASU gates made audit
+ * trails disagree with the allocation they explain under ASU 2025-06.
+ */
+export function classifyTicketFull(
+  rules: CapRule[],
+  ticket: { issueType: string },
+  project: { status: string; isCapitalizable: boolean; mgmtAuthorized?: boolean | null; probableToComplete?: boolean | null } | null,
+  capitalizableStatuses: readonly string[],
+  accountingStandard: string,
+): ClassificationAction {
+  let decision = classifyTicket(rules, ticket, project, capitalizableStatuses);
+  if (decision === "CAPITALIZE" && accountingStandard === "ASU_2025_06" && project) {
+    const mgmtAuthorized = (project.mgmtAuthorized ?? false) === true;
+    const probableToComplete = (project.probableToComplete ?? false) === true;
+    if (!mgmtAuthorized || !probableToComplete) decision = "EXPENSE";
+  }
+  return decision;
+}
+
 // ─── tiny pagination helper (DynamoDB lists page at ~100 rows) ──────
 /* eslint-disable @typescript-eslint/no-explicit-any */
 async function listAll(model: any, options: Record<string, any> = {}): Promise<any[]> {
@@ -106,8 +129,11 @@ async function listAll(model: any, options: Record<string, any> = {}): Promise<a
 }
 
 async function configValue(client: any, key: string): Promise<string | null> {
-  const res = await client.models.GlobalConfig.list({ filter: { key: { eq: key } }, limit: 1 });
-  return res?.data?.[0]?.value ?? null;
+  // Paginated filtered read. `limit: 1` + filter is broken on DynamoDB (limit
+  // caps rows SCANNED before the filter), which made the engine silently fall
+  // back to hardcoded defaults instead of admin-configured rates/rules.
+  const rows = await listAll(client.models.GlobalConfig, { filter: { key: { eq: key } } });
+  return rows[0]?.value ?? null;
 }
 
 async function loadClassificationRules(client: any): Promise<CapRule[]> {
@@ -193,7 +219,7 @@ export async function calculatePeriodCosts(
   const appliedSP = (ticket: { storyPoints: number; issueType: string }) =>
     ticket.storyPoints > 0
       ? ticket.storyPoints
-      : ticket.issueType.toUpperCase() === "BUG" ? bugSpFallback : otherSpFallback;
+      : (ticket.issueType || "").toUpperCase() === "BUG" ? bugSpFallback : otherSpFallback;
 
   // ── Payroll for the period (replaces prisma payDate range + include entries)
   const allImports = await listAll(client.models.PayrollImport);
@@ -204,9 +230,11 @@ export async function calculatePeriodCosts(
   const importIds = new Set(periodImports.map((i: any) => i.id));
   const allEntries = await listAll(client.models.PayrollEntry);
   const payrollSalaryByDev: Record<string, number> = {};
+  const payrollSbcByDev: Record<string, number> = {};
   for (const entry of allEntries) {
     if (!importIds.has(entry.payrollImportId)) continue;
     payrollSalaryByDev[entry.developerId] = (payrollSalaryByDev[entry.developerId] || 0) + entry.grossSalary;
+    payrollSbcByDev[entry.developerId] = (payrollSbcByDev[entry.developerId] || 0) + (entry.sbcAmount || 0);
   }
 
   const periodLabel = periodImports.length > 0 ? periodImports[0].label : formatPeriodLabel(month, year);
@@ -237,7 +265,11 @@ export async function calculatePeriodCosts(
   for (const dev of developers) {
     const fringeRate = dev.fringeBenefitRate ?? globalFringeRate;
     const salary = payrollSalaryByDev[dev.id] ?? dev.monthlySalary ?? 0;
-    const sbc = dev.stockCompAllocation ?? 0;
+    // SBC: prefer the imported per-entry amounts for the period (the payroll
+    // CSV's SBC column previously appeared in every preview/register but never
+    // reached the journal entries); fall back to the developer-level monthly
+    // allocation when the import carried no SBC.
+    const sbc = (payrollSbcByDev[dev.id] || 0) > 0 ? payrollSbcByDev[dev.id] : (dev.stockCompAllocation ?? 0);
     const loadedCost = salary + (salary * fringeRate) + sbc;
     const meetingAdjustment = loadedCost * globalMeetingRate;
     const netCost = loadedCost - meetingAdjustment;
@@ -268,7 +300,7 @@ export async function calculatePeriodCosts(
     let expPoints = 0;
 
     for (const ticket of tickets) {
-      const issueType = ticket.issueType.toUpperCase();
+      const issueType = (ticket.issueType || "").toUpperCase();
 
       if (!ticket.project || !ticket.projectId) {
         const key = "__UNALLOCATED__::exp";
@@ -283,14 +315,8 @@ export async function calculatePeriodCosts(
         continue;
       }
 
-      const proj = ticket.project;
-      let isCapitalizableTicket = classifyTicket(rules, ticket, ticket.project, capitalizableStatuses) === "CAPITALIZE";
-
-      if (isCapitalizableTicket && accountingStandard === "ASU_2025_06") {
-        const mgmtAuthorized = (proj.mgmtAuthorized ?? false) === true;
-        const probableToComplete = (proj.probableToComplete ?? false) === true;
-        if (!mgmtAuthorized || !probableToComplete) isCapitalizableTicket = false;
-      }
+      const isCapitalizableTicket =
+        classifyTicketFull(rules, ticket, ticket.project, capitalizableStatuses, accountingStandard) === "CAPITALIZE";
 
       if (isCapitalizableTicket) capPoints += appliedSP(ticket);
       else expPoints += appliedSP(ticket);

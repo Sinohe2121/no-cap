@@ -44,7 +44,9 @@ export async function auditAnomalies(): Promise<any> {
         anomalies.push({ id: nextId(), severity: "MEDIUM", type: "LARGE_ENTRY", title: "Single Entry Dominates Period", description: `${entry.project.name}'s ${entry.entryType.toLowerCase()} entry of ${fmt(entry.amount)} represents ${Math.round((entry.amount / periodTotal) * 100)}% of the total ${periodLabel} activity (${fmt(periodTotal)}). Concentrated allocations may warrant additional review.`, affectedPeriod: periodLabel, affectedProject: entry.project.name, affectedProjectId: entry.project.id, affectedAmount: entry.amount, action: "Verify that the developer cost allocation and story point split are accurate for this project." });
       if (entry.entryType === "CAPITALIZATION" && entry._auditCount === 0)
         anomalies.push({ id: nextId(), severity: "HIGH", type: "ZERO_TICKET_CAP", title: "Capitalized Entry Has No Supporting Tickets", description: `${entry.project.name} has a capitalization entry of ${fmt(entry.amount)} in ${periodLabel} with zero linked Jira tickets in the audit trail. This will fail an auditor's substantiation test.`, affectedPeriod: periodLabel, affectedProject: entry.project.name, affectedProjectId: entry.project.id, affectedAmount: entry.amount, action: "Run Jira sync to ensure tickets are linked, or void this entry and regenerate the period." });
-      if (entry.entryType === "EXPENSE" && entry.project.status === "DEV" && entry.project.isCapitalizable) {
+      // The close engine writes EXPENSE_BUG/EXPENSE_TASK (never bare EXPENSE) —
+      // matching only "EXPENSE" made this anomaly impossible to trigger.
+      if (["EXPENSE", "EXPENSE_BUG", "EXPENSE_TASK"].includes(entry.entryType) && entry.project.status === "DEV" && entry.project.isCapitalizable) {
         const hasCap = entries.some((e: any) => e.projectId === entry.projectId && e.entryType === "CAPITALIZATION");
         if (!hasCap) anomalies.push({ id: nextId(), severity: "MEDIUM", type: "DEV_EXPENSE_ONLY", title: "Capitalizable DEV Project Has No Cap Entry", description: `${entry.project.name} is in DEV status and marked capitalizable, but ${periodLabel} only contains expense entries (${fmt(entry.amount)}). Check whether story tickets were assigned to this project — or if the capitalization rule engine needs adjustment.`, affectedPeriod: periodLabel, affectedProject: entry.project.name, affectedProjectId: entry.project.id, affectedAmount: entry.amount, action: "Check classification rules and verify that STORY tickets exist for this project in this period." });
       }
@@ -70,6 +72,23 @@ export async function auditAnomalies(): Promise<any> {
     }
   }
 
+  // Write-off candidates: a RETIRED project still carrying NBV keeps amortizing
+  // (booked assets never silently stop) — but the right accounting answer is
+  // usually an impairment/write-off, which is an explicit human decision.
+  const amortTotalByProject = new Map<string, number>();
+  for (const je of journals) {
+    if (!je.projectId || je.entryType !== "AMORTIZATION") continue;
+    amortTotalByProject.set(je.projectId, (amortTotalByProject.get(je.projectId) ?? 0) + je.amount);
+  }
+  for (const project of projects.filter((p) => String(p.status).toUpperCase() === "RETIRED")) {
+    const gross = (capTotalByProject.get(project.id) ?? 0) + (project.startingBalance ?? 0);
+    const amortized = (amortTotalByProject.get(project.id) ?? 0) + (project.startingAmortization ?? 0);
+    const nbv = gross - amortized;
+    if (nbv > 1) {
+      anomalies.push({ id: nextId(), severity: "HIGH", type: "WRITE_OFF_CANDIDATE", title: `Retired Project Carries ${fmt(nbv)} NBV — Write-Off Candidate`, description: `${project.name} is RETIRED but still has ${fmt(nbv)} of un-amortized capitalized cost on the books (gross ${fmt(gross)}, amortized ${fmt(amortized)}). Under ASC 350-40, abandoned or retired software should be written off in the period of retirement rather than continuing to amortize.`, affectedProject: project.name, affectedProjectId: project.id, affectedAmount: nbv, action: "Record an impairment/write-off journal entry for the remaining NBV, or restore the project status if the retirement was accidental." });
+    }
+  }
+
   const order: any = { HIGH: 0, MEDIUM: 1, LOW: 2 };
   anomalies.sort((a, b) => order[a.severity] - order[b.severity]);
   return { count: anomalies.length, anomalies };
@@ -77,13 +96,24 @@ export async function auditAnomalies(): Promise<any> {
 
 function getRationale(entryType: string, projectStatus: string, isCapitalizable: boolean, rules: any[]): string {
   if (entryType === "AMORTIZATION") return "Project is in LIVE status — accumulated capitalized costs are being amortized over the useful life per ASC 350-40.";
+  // Derive the rationale from the entry type itself. The old version matched
+  // rules with a hardcoded STORY issue-type, so an EXPENSE_BUG entry could be
+  // captioned "Classified as CAPITALIZE" in the auditor-facing pack.
+  const dominantIssueType = entryType === "EXPENSE_BUG" ? "BUG" : "STORY";
+  const wantAction = entryType === "CAPITALIZATION" ? "CAPITALIZE" : "EXPENSE";
   for (const rule of rules) {
-    const issueMatch = rule.issueType === "ANY" || rule.issueType === "STORY";
+    const issueMatch = rule.issueType === "ANY" || rule.issueType === dominantIssueType;
     const statusMatch = rule.projectStatus === "ANY" || rule.projectStatus === projectStatus;
     const capMatch = rule.projectCapitalizable === null || rule.projectCapitalizable === isCapitalizable;
-    if (issueMatch && statusMatch && capMatch) return `Classified as ${rule.action} (rule priority ${rule.priority}): issue type matches "${rule.issueType}", project status is "${projectStatus}", capitalizable flag is ${isCapitalizable}.`;
+    if (issueMatch && statusMatch && capMatch && rule.action === wantAction) {
+      return `Classified as ${rule.action} (rule priority ${rule.priority}): issue type matches "${rule.issueType}", project status is "${projectStatus}", capitalizable flag is ${isCapitalizable}.`;
+    }
   }
-  return "Defaulted to EXPENSE — no matching classification rule found.";
+  return entryType === "CAPITALIZATION"
+    ? "Classified as CAPITALIZE per the active classification rules (capitalizable project in an eligible status)."
+    : entryType === "EXPENSE_TASK"
+      ? "Classified as EXPENSE — task/overhead work or below the capitalization threshold."
+      : "Classified as EXPENSE per the active classification rules.";
 }
 
 export async function auditPack(query: URLSearchParams): Promise<any> {
@@ -146,9 +176,11 @@ function generateCommentary(entryType: string, project: any, amount: number, dev
     const asuNote = project.mgmtAuthorized && project.probableToComplete ? " Both ASU 2025-06 criteria (management authorization and probable-to-complete) are satisfied." : " Note: This project does not yet satisfy all ASU 2025-06 capitalization criteria — review authorization status.";
     return `In ${period}, ${project.name} capitalized ${fmt(amount)}${changeDesc} representing engineering labor costs from ${devStr} across ${ticketCount} tickets (${ptStr} of story work). The project is in ${project.status} phase and is flagged as capitalizable per company policy.${asuNote} Debit: WIP Software Assets | Credit: R&D Salaries / Payroll Expense.`;
   }
-  if (entryType === "EXPENSE") {
+  if (entryType === "EXPENSE" || entryType === "EXPENSE_BUG" || entryType === "EXPENSE_TASK") {
     const devStr = developerCount === 1 ? "1 developer" : `${developerCount} developers`;
-    const reason = !project.isCapitalizable ? "the project is designated non-capitalizable" : project.status === "PLANNING" ? "the project is in the PLANNING phase (pre-technological feasibility)" : "tickets are classified as bugs, tasks, or maintenance activity";
+    const reason = entryType === "EXPENSE_BUG"
+      ? "bug/defect remediation is maintenance activity and is expensed as incurred"
+      : !project.isCapitalizable ? "the project is designated non-capitalizable" : project.status === "PLANNING" ? "the project is in the PLANNING phase (pre-technological feasibility)" : "tickets are classified as bugs, tasks, or maintenance activity";
     return `In ${period}, ${project.name} expensed ${fmt(amount)}${changeDesc} in R&D costs from ${devStr} across ${ticketCount} tickets. These costs are expensed because ${reason}. Debit: R&D Expense — Software | Credit: Accrued Payroll / Cash.`;
   }
   if (entryType === "AMORTIZATION") return `In ${period}, ${project.name} recognized ${fmt(amount)}${changeDesc} in straight-line amortization expense. The project reached production in a prior period and is being amortized over its estimated useful life per ASC 350-40. Debit: Amortization Expense | Credit: Accumulated Amortization — Software.`;

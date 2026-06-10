@@ -5,6 +5,7 @@ import { Amplify } from "aws-amplify";
 import { generateClient } from "aws-amplify/data";
 import type { Schema } from "../../data/resource";
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { classifyPr } from "../github-sync/sync";
 
 const { resourceConfig, libraryOptions } = await getAmplifyDataClientConfig(env);
 Amplify.configure(resourceConfig, libraryOptions);
@@ -26,6 +27,21 @@ const json = (statusCode: number, obj: unknown): FnUrlResult => ({
   headers: { "content-type": "application/json" },
   body: JSON.stringify(obj),
 });
+
+/** Paginate a filtered list to completion. `limit: 1` + filter is broken on
+ *  DynamoDB (limit caps rows scanned BEFORE the filter), which made these
+ *  lookups miss existing rows and create duplicates on webhook redelivery. */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+async function findFirst(model: any, filter: Record<string, unknown>): Promise<any | null> {
+  let nextToken: string | null | undefined = undefined;
+  do {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const res: any = await model.list({ filter, nextToken, limit: 1000 });
+    if (res?.data?.length) return res.data[0];
+    nextToken = res?.nextToken;
+  } while (nextToken);
+  return null;
+}
 
 export const handler = async (event: FnUrlEvent): Promise<FnUrlResult> => {
   // ── Verify HMAC-SHA256 signature before processing (the URL has no auth) ──
@@ -70,29 +86,26 @@ export const handler = async (event: FnUrlEvent): Promise<FnUrlResult> => {
     const repoName = repository.name as string;
     const mergedAt = (pr.merged_at as string | null) ?? null;
 
-    // GitHubRepo lookup (composite owner+name; small table → filter in memory)
-    const repo = (await client.models.GitHubRepo.list({
-      filter: { owner: { eq: repoOwner }, name: { eq: repoName } },
-      limit: 1,
-    })).data?.[0] ?? null;
+    // GitHubRepo lookup (composite owner+name)
+    const repo = await findFirst(client.models.GitHubRepo, {
+      owner: { eq: repoOwner },
+      name: { eq: repoName },
+    });
 
-    let classification = "UNCLASSIFIED";
+    // Shared rule with github-sync — the two paths previously classified the
+    // same PR in opposite ways and re-flipped each other's rows.
+    let project: { isCapitalizable?: boolean | null } | null = null;
     let projectId: string | null = null;
     if (repo?.projectId) {
-      const project = (await client.models.Project.get({ id: repo.projectId })).data;
-      classification = project?.isCapitalizable && mergedAt ? "CAPITALIZE" : "EXPENSE";
-      projectId = repo.projectId;
-    } else if (mergedAt) {
-      classification = "EXPENSE";
+      project = (await client.models.Project.get({ id: repo.projectId })).data;
+      projectId = project ? repo.projectId : null;
     }
+    const classification = classifyPr(!!mergedAt, project);
 
     // Upsert by githubId (no native upsert in Amplify Data → list-then-write)
     const githubId = `${repoOwner}/${repoName}#${pr.number}`;
     const mergedIso = mergedAt ? new Date(mergedAt).toISOString() : null;
-    const existing = (await client.models.GitHubEvent.list({
-      filter: { githubId: { eq: githubId } },
-      limit: 1,
-    })).data?.[0];
+    const existing = await findFirst(client.models.GitHubEvent, { githubId: { eq: githubId } });
 
     if (existing) {
       await client.models.GitHubEvent.update({ id: existing.id, mergedAt: mergedIso, classification, projectId });

@@ -6,8 +6,18 @@
  */
 import { client, listAll, configValue } from "./_shared";
 
+/** Run fn over items in parallel chunks — a 300-row payroll CSV written
+ *  sequentially is 300+ serial round-trips (tens of seconds, no progress). */
+async function inChunks<T>(items: T[], size: number, fn: (item: T) => Promise<void>): Promise<void> {
+  for (let i = 0; i < items.length; i += size) {
+    await Promise.all(items.slice(i, i + size).map(fn));
+  }
+}
+
 async function findDeveloperByEmail(email: string): Promise<any | null> {
-  return (await client.models.Developer.list({ filter: { email: { eq: email } }, limit: 1 })).data?.[0] ?? null;
+  // Paginated filtered read — `limit: 1` + filter misses rows on DynamoDB
+  // (limit caps rows scanned before the filter runs; see _shared.ts).
+  return (await listAll(client.models.Developer, { filter: { email: { eq: email } } }))[0] ?? null;
 }
 
 // POST /api/payroll-register/import — { label, payDate, rows[] }
@@ -20,7 +30,11 @@ export async function payrollRegisterImport(body: any): Promise<any> {
   const fringeBenefitRate = fringeRaw ? parseFloat(fringeRaw) : 0.25;
   const meetingTimeRate = meetingRaw ? parseFloat(meetingRaw) : 0;
 
-  const existingImport = (await client.models.PayrollImport.list({ filter: { payDate: { eq: iso } }, limit: 1 })).data?.[0];
+  // Paginated filtered read — a `limit: 1` lookup here intermittently misses the
+  // existing import, creating a duplicate PayrollImport for the same payDate.
+  // The cost engine sums ALL imports in the month, so a miss double-counts the
+  // entire month's payroll in the journal entries.
+  const existingImport = (await listAll(client.models.PayrollImport, { filter: { payDate: { eq: iso } } }))[0];
   const payrollImport = existingImport
     ? (await client.models.PayrollImport.update({ id: existingImport.id, label, fringeBenefitRate, meetingTimeRate })).data
     : (await client.models.PayrollImport.create({ label, payDate: iso, year, fringeBenefitRate, meetingTimeRate })).data;
@@ -39,11 +53,17 @@ export async function payrollRegisterImport(body: any): Promise<any> {
 
   let imported = 0, skipped = 0, createdDevs = 0;
   const errors: string[] = [];
+  // Deduplicate by email up front (last row wins, matching the old sequential
+  // update-in-place behavior) so the parallel chunks below can't double-create.
+  const rowByEmail = new Map<string, any>();
   for (const row of rows ?? []) {
     const email = (row.email || "").trim().toLowerCase();
+    if (!email) { skipped++; continue; }
+    rowByEmail.set(email, row);
+  }
+  await inChunks(Array.from(rowByEmail.entries()), 25, async ([email, row]) => {
     const grossSalary = parseFloat(String(row.grossSalary).replace(/[$,\s]/g, "")) || 0;
     const sbcAmount = parseFloat(String(row.sbcAmount || "0").replace(/[$,\s]/g, "")) || 0;
-    if (!email) { skipped++; continue; }
 
     // Self-healing: if a developer isn't on the roster, create the profile from
     // the CSV row rather than failing. Developer requires name/email/jiraUserId/
@@ -69,7 +89,7 @@ export async function payrollRegisterImport(body: any): Promise<any> {
         const msg = res?.errors?.map((e: any) => e?.message).filter(Boolean).join("; ") || "create returned no data";
         errors.push(`Could not create developer ${email}: ${msg}`);
         skipped++;
-        continue;
+        return;
       }
       developer = res.data;
       devByEmail.set(email, developer);
@@ -77,10 +97,16 @@ export async function payrollRegisterImport(body: any): Promise<any> {
     }
 
     const existing = entryByDev.get(developer.id);
-    if (existing) await client.models.PayrollEntry.update({ id: existing.id, grossSalary, sbcAmount });
-    else await client.models.PayrollEntry.create({ developerId: developer.id, payrollImportId: payrollImport!.id, grossSalary, sbcAmount });
+    if (existing) {
+      const res: any = await client.models.PayrollEntry.update({ id: existing.id, grossSalary, sbcAmount });
+      if (res?.errors?.length) { errors.push(`Could not update entry for ${email}`); skipped++; return; }
+    } else {
+      const res: any = await client.models.PayrollEntry.create({ developerId: developer.id, payrollImportId: payrollImport!.id, grossSalary, sbcAmount });
+      if (res?.errors?.length || !res?.data) { errors.push(`Could not create entry for ${email}`); skipped++; return; }
+      entryByDev.set(developer.id, res.data);
+    }
     imported++;
-  }
+  });
   const message = `Imported ${imported} entries${createdDevs ? `, created ${createdDevs} developers` : ""}, skipped ${skipped}`;
   return { message, imported, skipped, createdDevs, errors, payrollImportId: payrollImport!.id };
 }

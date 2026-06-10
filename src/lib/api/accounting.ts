@@ -26,13 +26,62 @@ export async function accountingSummary(): Promise<any> {
     .sort((a, b) => b.year - a.year || b.month - a.month)
     .map((p) => {
       const c = totalsByPeriod.get(p.id) ?? { totalCapitalized: 0, totalExpensed: 0, totalAmortization: 0, journalEntryCount: 0 };
-      return { id: p.id, month: p.month, year: p.year, status: p.status, ...c, journalEntries: [], entriesLoaded: false };
+      return {
+        id: p.id, month: p.month, year: p.year, status: p.status, ...c,
+        // Control totals persisted by the close engine — the payroll tie-out
+        // banner reads these (it previously vanished on the first refetch
+        // because they only existed in the close mutation's response).
+        totalFullyLoadedPayroll: p.totalFullyLoadedPayroll ?? undefined,
+        controlDelta: p.controlDelta ?? undefined,
+        totalExpensedBugs: p.totalExpensedBugs ?? undefined,
+        totalExpensedTasks: p.totalExpensedTasks ?? undefined,
+        totalAdjustment: p.totalAdjustment ?? undefined,
+        generatedBy: p.generatedBy ?? null,
+        generatedAt: p.generatedAt ?? null,
+        journalEntries: [], entriesLoaded: false,
+      };
     });
 }
 
 // PATCH /api/accounting — update an accounting period's status.
 export async function updatePeriodStatus(body: any): Promise<any> {
   return (await client.models.AccountingPeriod.update({ id: body.periodId, status: body.status })).data;
+}
+
+// GET /api/accounting/export?month&year — journal-entries CSV for one period.
+// (The old UI navigated to this path, which had no handler at all — the
+// "Download CSV" button 404'd.)
+const csvCell = (v: unknown): string => {
+  const s = String(v ?? "");
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+export async function accountingExport(query: URLSearchParams): Promise<any> {
+  const month = parseInt(query.get("month") || "0", 10);
+  const year = parseInt(query.get("year") || "0", 10);
+  if (!month || month < 1 || month > 12 || !year) return { __status: 400, error: "Valid month and year required" };
+  const [periods, projects] = await Promise.all([
+    listAll(client.models.AccountingPeriod),
+    listAll(client.models.Project),
+  ]);
+  const period = periods.find((p) => p.month === month && p.year === year);
+  if (!period) return { __status: 404, error: "Period not found — generate journal entries first" };
+  const entries = await listAll(client.models.JournalEntry, { filter: { periodId: { eq: period.id } } });
+  const projName = new Map(projects.map((p) => [p.id, p.name]));
+  const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  const lines = [
+    ["Entry Type", "Project", "Debit Account", "Credit Account", "Amount", "Description"].join(","),
+    ...[...entries]
+      .sort((a, b) => String(a.entryType).localeCompare(String(b.entryType)) || (b.amount ?? 0) - (a.amount ?? 0))
+      .map((e) => [
+        csvCell(e.entryType),
+        csvCell(e.projectId ? projName.get(e.projectId) ?? e.projectId : "Period Adjustment"),
+        csvCell(e.debitAccount),
+        csvCell(e.creditAccount),
+        (e.amount ?? 0).toFixed(2),
+        csvCell(e.description),
+      ].join(",")),
+  ];
+  return { __csv: lines.join("\n"), __filename: `journal-entries-${MONTHS[month - 1]}-${year}.csv` };
 }
 
 export async function listPeriods(): Promise<any> {
@@ -50,13 +99,16 @@ export async function listPeriods(): Promise<any> {
 export async function getJournalEntry(id: string): Promise<any> {
   const entry = (await client.models.JournalEntry.get({ id })).data;
   if (!entry) throw Object.assign(new Error("Entry not found"), { status: 404 });
-  const [project, period, audits, tickets] = await Promise.all([
+  const [project, period, audits] = await Promise.all([
     entry.projectId ? client.models.Project.get({ id: entry.projectId }).then((r: any) => r.data) : Promise.resolve(null),
     client.models.AccountingPeriod.get({ id: entry.periodId }).then((r: any) => r.data),
     listAll(client.models.AuditTrail, { filter: { journalEntryId: { eq: id } } }),
-    listAll(client.models.JiraTicket),
   ]);
-  const ticketById = new Map(tickets.map((t) => [t.id, t]));
+  // Fetch only the tickets this entry's trails reference — opening one audit
+  // modal used to download the ENTIRE JiraTicket table.
+  const ticketIds = Array.from(new Set(audits.map((a) => a.jiraTicketId)));
+  const ticketRows = await Promise.all(ticketIds.map((tid) => client.models.JiraTicket.get({ id: tid }).then((r: any) => r.data)));
+  const ticketById = new Map(ticketRows.filter(Boolean).map((t: any) => [t.id, t]));
   const sortedAudits = [...audits]
     .sort((a, b) => (b.allocatedAmount ?? 0) - (a.allocatedAmount ?? 0))
     .map((at) => ({ ...at, jiraTicket: ticketById.get(at.jiraTicketId) ?? null }));
@@ -69,18 +121,37 @@ export async function getJournalEntry(id: string): Promise<any> {
     auditTrails: sortedAudits,
   };
 
-  if (entry.entryType === ENTRY_TYPES.AMORTIZATION && project?.launchDate && period) {
-    const amort = calculateAmortization(
-      project.accumulatedCost ?? 0, project.startingBalance ?? 0, project.startingAmortization ?? 0,
-      project.amortizationMonths ?? 36, new Date(project.launchDate), new Date(period.year, period.month - 1, 15),
-    );
-    enriched.amortizationDetails = {
-      totalCostBasis: (project.accumulatedCost ?? 0) + (project.startingBalance ?? 0),
-      accumulatedCost: project.accumulatedCost, startingBalance: project.startingBalance,
-      startingAmortization: project.startingAmortization, usefulLifeMonths: project.amortizationMonths,
-      monthlyRate: amort.monthlyAmortization, monthsElapsed: amort.monthsElapsed,
-      totalAmortization: amort.totalAmortization, netBookValue: amort.netBookValue, launchDate: project.launchDate,
-    };
+  if (entry.entryType === ENTRY_TYPES.AMORTIZATION && project) {
+    if (sortedAudits.length > 0) {
+      // Ticket-level entry: explain it with its OWN audit rows. Recomputing
+      // project-level amortization here produced numbers that didn't reconcile
+      // to the entry amount being annotated.
+      const ticketBasis = sortedAudits.reduce((s: number, at: any) => s + (at.jiraTicket?.allocatedAmount ?? 0), 0);
+      enriched.amortizationDetails = {
+        totalCostBasis: ticketBasis,
+        accumulatedCost: project.accumulatedCost, startingBalance: project.startingBalance,
+        startingAmortization: project.startingAmortization, usefulLifeMonths: project.amortizationMonths,
+        monthlyRate: entry.amount, monthsElapsed: null,
+        totalAmortization: null, netBookValue: null, launchDate: project.launchDate,
+        ticketLevel: true, ticketCount: sortedAudits.length,
+      };
+    } else if (project.launchDate && period) {
+      // Legacy project-level entry: the startingBalance layer only (matching
+      // the close engine) — including accumulatedCost double-counted the
+      // ticket layer and re-levelized the schedule.
+      const amort = calculateAmortization(
+        0, project.startingBalance ?? 0, project.startingAmortization ?? 0,
+        project.amortizationMonths ?? 36, new Date(project.launchDate), new Date(period.year, period.month - 1, 15),
+      );
+      enriched.amortizationDetails = {
+        totalCostBasis: project.startingBalance ?? 0,
+        accumulatedCost: project.accumulatedCost, startingBalance: project.startingBalance,
+        startingAmortization: project.startingAmortization, usefulLifeMonths: project.amortizationMonths,
+        monthlyRate: amort.monthlyAmortization, monthsElapsed: amort.monthsElapsed,
+        totalAmortization: amort.totalAmortization, netBookValue: amort.netBookValue, launchDate: project.launchDate,
+        ticketLevel: false,
+      };
+    }
   }
 
   if (["CAPITALIZATION", "EXPENSE", "EXPENSE_BUG", "EXPENSE_TASK"].includes(entry.entryType)) {

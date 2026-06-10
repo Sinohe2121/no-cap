@@ -135,7 +135,13 @@ function aggregateSchedules(schedules: AmortSchedule[]): AmortSchedule | undefin
     }
 
     const sorted = [...byKey.values()].sort((a, b) => a.year - b.year || a.month - b.month);
-    let accumulated = 0;
+    // Seed with each project's starting (legacy) amortization — first-row
+    // accumulated minus first-row expense recovers it. Starting from 0 made
+    // the All-Projects view disagree with the per-project views beside it.
+    let accumulated = schedules.reduce(
+        (s, x) => s + Math.max(0, (x.rows[0]?.accumulatedAmortization ?? 0) - (x.rows[0]?.amortizationExpense ?? 0)),
+        0,
+    );
     const rows: AmortRow[] = sorted.map((r) => {
         accumulated += r.expense;
         return {

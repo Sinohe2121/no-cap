@@ -205,15 +205,38 @@ export default function JournalEntriesPage() {
         const newStatus = period.status === 'OPEN' ? 'CLOSED' : 'OPEN';
         setLockingPeriodId(period.id);
         try {
-            await fetch('/api/accounting', {
+            const res = await fetch('/api/accounting', {
                 method: 'PATCH',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ periodId: period.id, status: newStatus }),
             });
+            // Only reflect the new status if the write actually succeeded — a
+            // silently-failed Lock would show CLOSED while the period stays OPEN.
+            if (!res.ok) {
+                alert(`Could not ${newStatus === 'CLOSED' ? 'lock' : 'reopen'} the period — please retry.`);
+                return;
+            }
             setPeriods((prev) => prev.map((p) => p.id === period.id ? { ...p, status: newStatus } : p));
         } finally {
             setLockingPeriodId(null);
         }
+    };
+
+    const downloadCsv = async (month: number, year: number) => {
+        // The adapter only intercepts fetch — a navigation to /api/* 404s on the
+        // static host, which is why the old window.location.href button was dead.
+        const res = await fetch(`/api/accounting/export?month=${month}&year=${year}`);
+        if (!res.ok) {
+            alert('Export failed — generate journal entries for this period first.');
+            return;
+        }
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `journal-entries-${MONTHS[month - 1]}-${year}.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
     };
 
     const loadPeriods = (collapseAll = false) => {
@@ -441,7 +464,7 @@ export default function JournalEntriesPage() {
                     <div>
                         <label className="form-label">Year</label>
                         <select value={genYear} onChange={(e) => setGenYear(+e.target.value)} className="form-select" style={{ width: 120 }}>
-                            {[2024, 2025, 2026].map((y) => (
+                            {Array.from({ length: new Date().getFullYear() - 2023 + 2 }, (_, i) => 2024 + i).map((y) => (
                                 <option key={y} value={y}>{y}</option>
                             ))}
                         </select>
@@ -527,9 +550,7 @@ export default function JournalEntriesPage() {
                                         <ClipboardList className="w-3.5 h-3.5" /> Payroll Audit
                                     </button>
                                     <button
-                                        onClick={() => {
-                                            window.location.href = `/api/accounting/export?month=${period.month}&year=${period.year}`;
-                                        }}
+                                        onClick={() => downloadCsv(period.month, period.year)}
                                         className="btn-ghost text-xs"
                                         style={{ marginLeft: 4 }}
                                     >

@@ -93,7 +93,8 @@ export default function AuditPackagePage() {
         for (const e of data.entries) {
             rows.push([
                 e.entryType,
-                e.project.name,
+                // ADJUSTMENT (meeting-overhead) entries have no project.
+                e.project?.name ?? 'Period Adjustment',
                 e.debitAccount,
                 e.creditAccount,
                 e.amount.toFixed(2),

@@ -1,19 +1,20 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /**
  * /api/cost-allocation[...] — ported from src/app/api/cost-allocation/*.
+ * Both views share the engine's config/SP-fallback/fringe semantics so their
+ * grand totals can tie to each other and to posted journal entries.
  */
-import { client, listAll, configValue, isTicketActiveInPeriod, getQualifyingPeriodLabels, computeLoadedCost } from "./_shared";
+import { client, listAll, isTicketActiveInPeriod, getQualifyingPeriodLabels, computeLoadedCost, loadEngineConfig, makeAppliedSP } from "./_shared";
 
 export async function ticketMatrix(): Promise<any> {
-  const [fringeRaw, bugRaw, otherRaw, imports, entries, developers, tickets, projects, qualifying] = await Promise.all([
-    configValue("FRINGE_BENEFIT_RATE"), configValue("BUG_SP_FALLBACK"), configValue("OTHER_SP_FALLBACK"),
+  const [ec, imports, entries, developers, tickets, projects] = await Promise.all([
+    loadEngineConfig(),
     listAll(client.models.PayrollImport), listAll(client.models.PayrollEntry), listAll(client.models.Developer),
-    listAll(client.models.JiraTicket), listAll(client.models.Project), getQualifyingPeriodLabels(),
+    listAll(client.models.JiraTicket), listAll(client.models.Project),
   ]);
-  const globalFringeRate = fringeRaw ? parseFloat(fringeRaw) : 0.25;
-  const bugSpFallback = parseFloat(bugRaw ?? "1") || 1;
-  const otherSpFallback = parseFloat(otherRaw ?? "1") || 1;
-  const appliedSP = (t: any) => (t.storyPoints > 0 ? t.storyPoints : t.issueType === "BUG" ? bugSpFallback : otherSpFallback);
+  const qualifying = await getQualifyingPeriodLabels(imports, tickets);
+  const globalFringeRate = ec.fringeRate;
+  const appliedSP = makeAppliedSP(ec);
   const devById = new Map(developers.map((d) => [d.id, d]));
   const projById = new Map(projects.map((p) => [p.id, p]));
   const entriesByImport = new Map<string, any[]>();
@@ -25,13 +26,15 @@ export async function ticketMatrix(): Promise<any> {
   const asActiveLocal = (t: any) => ({ importPeriod: t.importPeriod ?? null, resolutionDate: t.resolutionDate ? new Date(t.resolutionDate) : null });
 
   const periods = payrollImports.map((imp) => {
-    const meetingRate = imp.meetingTimeRate ?? 0;
+    const meetingRate = imp.meetingTimeRate ?? ec.meetingRate;
     const fringeRate = imp.fringeBenefitRate ?? globalFringeRate;
     const developersRow = (entriesByImport.get(imp.id) ?? []).map((entry) => {
       const dev = devById.get(entry.developerId);
       const salary = entry.grossSalary;
-      const fringe = salary * fringeRate;
-      const sbc = entry.sbcAmount ?? 0;
+      // Engine parity: developer-level fringe wins over import/global; entry
+      // SBC wins over the developer-level allocation.
+      const fringe = salary * (dev?.fringeBenefitRate ?? fringeRate);
+      const sbc = (entry.sbcAmount || 0) > 0 ? entry.sbcAmount : (dev?.stockCompAllocation ?? 0);
       const loadedCost = salary + fringe + sbc;
       return { id: dev?.id ?? entry.developerId, name: dev?.name ?? "Unknown", salary, fringe, sbc, loadedCost, netCost: loadedCost * (1 - meetingRate) };
     }).sort((a, b) => a.name.localeCompare(b.name));
@@ -65,16 +68,16 @@ export async function ticketMatrix(): Promise<any> {
 }
 
 async function loadShared() {
-  const [fringeRaw, developers, imports, entries, tickets, projects, qualifying] = await Promise.all([
-    configValue("FRINGE_BENEFIT_RATE"),
+  const [ec, developers, imports, entries, tickets, projects] = await Promise.all([
+    loadEngineConfig(),
     listAll(client.models.Developer, { filter: { isActive: { eq: true } } }),
     listAll(client.models.PayrollImport),
     listAll(client.models.PayrollEntry),
     listAll(client.models.JiraTicket),
     listAll(client.models.Project),
-    getQualifyingPeriodLabels(),
   ]);
-  const globalFringeRate = fringeRaw ? parseFloat(fringeRaw) : 0.25;
+  const qualifying = await getQualifyingPeriodLabels(imports, tickets);
+  const globalFringeRate = ec.fringeRate;
   const projById = new Map(projects.map((p) => [p.id, p]));
   const devIds = new Set(developers.map((d) => d.id));
   const entriesByImport = new Map<string, any[]>();
@@ -90,13 +93,14 @@ async function loadShared() {
     arr.push({ ...t, project: t.projectId ? projById.get(t.projectId) ?? null : null });
     ticketsByDev.set(t.assigneeId, arr);
   }
-  return { developers, payrollImports, ticketsByDev, globalFringeRate };
+  return { developers, payrollImports, ticketsByDev, globalFringeRate, ec };
 }
 
 const asActive = (t: any) => ({ importPeriod: t.importPeriod ?? null, resolutionDate: t.resolutionDate ? new Date(t.resolutionDate) : null });
 
 export async function costAllocation(): Promise<any> {
-  const { developers, payrollImports, ticketsByDev, globalFringeRate } = await loadShared();
+  const { developers, payrollImports, ticketsByDev, globalFringeRate, ec } = await loadShared();
+  const appliedSP = makeAppliedSP(ec);
   const allocationMap: Record<string, Record<string, any>> = {};
   const columnTotals: Record<string, number> = {};
   const devTotals: Record<string, number> = {};
@@ -105,20 +109,31 @@ export async function costAllocation(): Promise<any> {
   for (const imp of payrollImports) {
     columnTotals[imp.id] = 0;
     const salaryByDev: Record<string, number> = {};
-    for (const e of imp.entries) salaryByDev[e.developerId] = e.grossSalary;
+    const sbcByDev: Record<string, number> = {};
+    for (const e of imp.entries) {
+      salaryByDev[e.developerId] = (salaryByDev[e.developerId] || 0) + e.grossSalary;
+      sbcByDev[e.developerId] = (sbcByDev[e.developerId] || 0) + (e.sbcAmount || 0);
+    }
+    const meetingRate = imp.meetingTimeRate ?? ec.meetingRate;
     for (const dev of developers) {
       const salary = salaryByDev[dev.id] || 0;
-      const fringeRate = dev.fringeBenefitRate || globalFringeRate;
+      // ?? not || — an explicit 0% developer fringe rate must be honored.
+      const fringeRate = dev.fringeBenefitRate ?? globalFringeRate;
       const fringe = salary * fringeRate;
-      const sbc = dev.stockCompAllocation ?? 0;
-      const totalCost = computeLoadedCost(salary, fringeRate, sbc);
+      const sbc = (sbcByDev[dev.id] || 0) > 0 ? sbcByDev[dev.id] : (dev.stockCompAllocation ?? 0);
+      const loadedCost = computeLoadedCost(salary, fringeRate, sbc);
+      // Distribute NET cost (after the meeting-time deduction) like the engine —
+      // allocating the gross made this view's totals untieable to the JEs.
+      const totalCost = loadedCost * (1 - meetingRate);
       const devTickets = (ticketsByDev.get(dev.id) ?? []).filter((t) => isTicketActiveInPeriod(asActive(t), imp.label));
-      const totalPoints = devTickets.reduce((s, t) => s + t.storyPoints, 0);
+      // appliedSP (with fallbacks), not raw storyPoints — zero-point tickets
+      // got $0 here and >$0 everywhere else.
+      const totalPoints = devTickets.reduce((s, t) => s + appliedSP(t), 0);
       const projMap: Record<string, any> = {};
       for (const t of devTickets) {
         if (!t.projectId || !t.project) continue;
         projMap[t.projectId] ??= { projectId: t.project.id, projectName: t.project.name, points: 0 };
-        projMap[t.projectId].points += t.storyPoints;
+        projMap[t.projectId].points += appliedSP(t);
       }
       const distributions = Object.values(projMap).map((p: any) => ({ ...p, ratio: totalPoints > 0 ? p.points / totalPoints : 0, amount: totalPoints > 0 ? (p.points / totalPoints) * totalCost : 0 }));
       allocationMap[dev.id][imp.id] = { salary, fringe, sbc, totalCost, distributions };

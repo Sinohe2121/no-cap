@@ -30,11 +30,18 @@ export async function bambooHr(client: any, action: string, rows: any[]): Promis
   const cfgRows = (await listAll(m.GlobalConfig)).filter((r: any) => ["bamboo_subdomain", "bamboo_api_key"].includes(r.key));
   const cfg: Record<string, string> = {};
   for (const r of cfgRows) cfg[r.key] = r.value;
+  // The API key lives in the write-only IntegrationSecret model (GlobalConfig
+  // copy is legacy — readable by every signed-in user — and wins only if no
+  // secret row exists yet).
+  for (const r of (await listAll(m.IntegrationSecret)).filter((s: any) => s.key === "bamboo_api_key")) cfg.bamboo_api_key = r.value;
   if (!cfg.bamboo_subdomain || !cfg.bamboo_api_key) return { __status: 400, error: "BambooHR is not configured. Go to Admin → Integrations and save your BambooHR subdomain and API key.", configRequired: true };
 
   if (action === "import") {
     if (!Array.isArray(rows) || rows.length === 0) return { __status: 400, error: "rows array required for import" };
-    const existingEmails = new Set((await listAll(m.Developer)).map((d: any) => String(d.email)));
+    // Lowercase when building the set — the membership check below lowercases,
+    // so a mixed-case roster email was invisible to the dedupe (duplicate devs
+    // → double-counted payroll matching).
+    const existingEmails = new Set((await listAll(m.Developer)).map((d: any) => String(d.email).toLowerCase()));
     let imported = 0, skipped = 0;
     const errors: string[] = [];
     for (const row of rows) {
@@ -57,7 +64,7 @@ export async function bambooHr(client: any, action: string, rows: any[]): Promis
     return { __status: res.status, error: msg };
   }
   const data = (await res.json()) as { employees: any[] };
-  const existingEmails = new Set((await listAll(m.Developer)).map((d: any) => String(d.email)));
+  const existingEmails = new Set((await listAll(m.Developer)).map((d: any) => String(d.email).toLowerCase()));
   const preview = (data.employees || [])
     .filter((e) => e.status === "Active" && e.workEmail)
     .map((e) => ({ bambooId: e.id, name: e.displayName, email: e.workEmail?.toLowerCase(), role: mapRole(e.jobTitle), jobTitle: e.jobTitle, monthlySalary: 0, jiraUserId: "", alreadyExists: existingEmails.has(e.workEmail?.toLowerCase()) }));

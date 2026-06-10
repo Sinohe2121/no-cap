@@ -16,6 +16,7 @@ const SAFE_LABEL: Record<string, string> = {
   jira_sync_days: "Sync Window (days)",
   jira_last_sync: "Last Sync",
   jira_custom_fields: "Import Columns",
+  jira_story_points_field: "Story Points Field ID",
 };
 
 /** Normalize a Jira issue-type string to our internal representation
@@ -42,17 +43,47 @@ async function listAll(model: any, options: Record<string, any> = {}): Promise<a
   return out;
 }
 
-/** Read the (small) GlobalConfig table into a key→value map. */
+/** Read the (small) GlobalConfig table into a key→value map, overlaying the
+ *  write-only IntegrationSecret rows (API tokens). Legacy installs may still
+ *  have tokens in GlobalConfig until the first re-save migrates them. */
 async function loadConfig(client: any): Promise<Record<string, string>> {
   const rows = await listAll(client.models.GlobalConfig);
   const cfg: Record<string, string> = {};
   for (const row of rows) cfg[row.key] = row.value;
+  const secrets = await listAll(client.models.IntegrationSecret);
+  for (const row of secrets) cfg[row.key] = row.value;
   return cfg;
 }
 
-/** Upsert a GlobalConfig row by its unique `key` (no native upsert). */
+// Secrets the client may save (write-only model — the browser can't read them
+// back, so the upsert-by-key has to happen here, server-side).
+const SECRET_KEYS = new Set(["jira_api_token", "bamboo_api_key"]);
+
+export async function saveSecret(client: any, payload: { key?: string; value?: string }): Promise<any> {
+  const key = String(payload?.key || "");
+  const value = String(payload?.value || "");
+  if (!SECRET_KEYS.has(key)) return { ok: false, message: `Unknown secret key: ${key}` };
+  if (!value || value === "••••••••") return { ok: false, message: "Secret value required" };
+  const existing = await listAll(client.models.IntegrationSecret, { filter: { key: { eq: key } } });
+  if (existing.length > 0) {
+    await client.models.IntegrationSecret.update({ id: existing[0].id, value });
+    for (const dupe of existing.slice(1)) await client.models.IntegrationSecret.delete({ id: dupe.id });
+  } else {
+    await client.models.IntegrationSecret.create({ key, value });
+  }
+  // Migrate away the legacy world-readable GlobalConfig copy, and leave a
+  // non-secret marker so the UI can show "configured" without reading the token.
+  const legacy = await listAll(client.models.GlobalConfig, { filter: { key: { eq: key } } });
+  for (const row of legacy) await client.models.GlobalConfig.delete({ id: row.id });
+  await upsertConfig(client, `${key}_set`, "true");
+  return { ok: true, saved: key };
+}
+
+/** Upsert a GlobalConfig row by its unique `key` (no native upsert).
+ *  Paginated filtered read — `limit: 1` + filter is broken on DynamoDB (limit
+ *  caps rows SCANNED before the filter), which created duplicate config rows. */
 async function upsertConfig(client: any, key: string, value: string): Promise<void> {
-  const existing = (await client.models.GlobalConfig.list({ filter: { key: { eq: key } }, limit: 1 })).data?.[0];
+  const existing = (await listAll(client.models.GlobalConfig, { filter: { key: { eq: key } } }))[0];
   if (existing) await client.models.GlobalConfig.update({ id: existing.id, value });
   else await client.models.GlobalConfig.create({ key, value, label: SAFE_LABEL[key] || key });
 }
@@ -74,8 +105,33 @@ function parseExtraFields(raw: string | undefined): { id: string; name: string }
   }
 }
 
-function extractStoryPoints(fields: any): number {
-  return fields.customfield_10016 ?? fields.customfield_10014 ?? fields.customfield_10028 ?? 0;
+// Default story-points custom fields (Jira Cloud's common ids). Instances with
+// a different SP field configure it via the jira_story_points_field key —
+// without this, every ticket silently imported with SP=0 and allocation
+// flattened to the 1-point fallbacks.
+const DEFAULT_SP_FIELDS = ["customfield_10016", "customfield_10014", "customfield_10028"];
+function spFieldIds(cfg: Record<string, string>): string[] {
+  const custom = (cfg.jira_story_points_field || "").trim();
+  return custom ? [custom, ...DEFAULT_SP_FIELDS] : DEFAULT_SP_FIELDS;
+}
+function extractStoryPoints(fields: any, cfg: Record<string, string> = {}): number {
+  for (const id of spFieldIds(cfg)) {
+    const v = fields[id];
+    if (v !== null && v !== undefined) return v;
+  }
+  return 0;
+}
+
+/** fetch with a per-request timeout and Retry-After-aware 429 retries —
+ *  Jira rate-limits hard and a generic failure mid-sync looks like data loss. */
+async function jiraFetch(url: string, init: any, attempts = 3): Promise<Response> {
+  for (let i = 0; ; i++) {
+    const res = await fetch(url, { ...init, signal: AbortSignal.timeout(20_000) });
+    if (res.status !== 429 || i >= attempts - 1) return res;
+    const retryAfter = parseInt(res.headers.get("retry-after") || "2", 10);
+    const waitMs = Math.min((Number.isFinite(retryAfter) ? retryAfter : 2) * 1000, 10_000);
+    await new Promise((resolve) => setTimeout(resolve, waitMs));
+  }
 }
 
 // ─── test: verify credentials by listing accessible projects ────────────────
@@ -170,7 +226,10 @@ export async function syncTickets(client: any): Promise<any> {
     return { error: "No valid Jira project keys configured.", configRequired: true };
   }
 
-  const syncDays = parseInt(cfg.jira_sync_days || "90", 10);
+  const syncDaysRaw = parseInt(cfg.jira_sync_days || "90", 10);
+  // A non-numeric config value produced JQL "resolutiondate >= -NaNd" and a
+  // cryptic Jira 400 on every sync.
+  const syncDays = Number.isFinite(syncDaysRaw) && syncDaysRaw > 0 ? syncDaysRaw : 90;
   const host = cfg.jira_host.replace(/\/$/, "");
   const auth = basicAuth(cfg.jira_user_email, cfg.jira_api_token);
   const headers = { Authorization: `Basic ${auth}`, Accept: "application/json" };
@@ -178,7 +237,7 @@ export async function syncTickets(client: any): Promise<any> {
 
   // Lookups for matching assignees → developers and project keys → projects.
   const developers = await listAll(client.models.Developer);
-  const devMap = new Map(developers.map((d: any) => [String(d.jiraUserId).toLowerCase(), d.id]));
+  const devMap = new Map(developers.filter((d: any) => d.jiraUserId).map((d: any) => [String(d.jiraUserId).toLowerCase(), d.id]));
   const projects = await listAll(client.models.Project);
   const projMap = new Map(projects.map((p: any) => [String(p.epicKey).toUpperCase(), p.id]));
 
@@ -203,7 +262,7 @@ export async function syncTickets(client: any): Promise<any> {
       const jqlString = `project = "${projectKey}" AND statusCategory = Done AND resolutiondate >= -${syncDays}d ORDER BY resolutiondate DESC`;
       const baseFields = [
         "summary", "issuetype", "assignee",
-        "customfield_10014", "customfield_10016", "customfield_10028",
+        ...spFieldIds(cfg),
         "resolutiondate", "fixVersions", "parent",
       ];
       const fields = Array.from(new Set([...baseFields, ...extraFields.map((f) => f.id)]));
@@ -211,7 +270,7 @@ export async function syncTickets(client: any): Promise<any> {
       const bodyPayload: any = { jql: jqlString, maxResults: 100, fields };
       if (nextPageToken) bodyPayload.nextPageToken = nextPageToken;
 
-      const res = await fetch(`${host}/rest/api/3/search/jql`, {
+      const res = await jiraFetch(`${host}/rest/api/3/search/jql`, {
         method: "POST",
         headers: { ...headers, "Content-Type": "application/json" },
         body: JSON.stringify(bodyPayload),
@@ -237,7 +296,7 @@ export async function syncTickets(client: any): Promise<any> {
           continue;
         }
 
-        const storyPoints = extractStoryPoints(issue.fields);
+        const storyPoints = extractStoryPoints(issue.fields, cfg);
         const issueType = normalizeIssueType(issue.fields.issuetype.name);
         const resolutionDate = issue.fields.resolutiondate
           ? new Date(issue.fields.resolutiondate).toISOString()
@@ -263,10 +322,12 @@ export async function syncTickets(client: any): Promise<any> {
         }
 
         try {
-          // Upsert by ticketId (no native upsert → list-then-write, like github-webhook).
+          // Upsert by ticketId (no native upsert → list-then-write). Paginated
+          // filtered read: `limit: 1` + filter misses existing rows, which made
+          // every re-sync create duplicate tickets and inflate story points.
           const existing = (
-            await client.models.JiraTicket.list({ filter: { ticketId: { eq: issueKey } }, limit: 1 })
-          ).data?.[0];
+            await listAll(client.models.JiraTicket, { filter: { ticketId: { eq: issueKey } } })
+          )[0];
           if (existing) {
             await client.models.JiraTicket.update({
               id: existing.id,
@@ -346,7 +407,7 @@ export async function syncUsers(client: any): Promise<any> {
     // Method 1: search by email (exact-match when multiple hits).
     if (dev.email) {
       try {
-        const res = await fetch(
+        const res = await jiraFetch(
           `${host}/rest/api/3/user/search?query=${encodeURIComponent(dev.email)}&maxResults=5`,
           { headers },
         );
@@ -366,13 +427,17 @@ export async function syncUsers(client: any): Promise<any> {
       try {
         const nameParts = dev.name.split(",").map((s: string) => s.trim());
         const searchName = nameParts.length >= 2 ? `${nameParts[1]} ${nameParts[0]}` : dev.name;
-        const res = await fetch(
+        const res = await jiraFetch(
           `${host}/rest/api/3/user/search?query=${encodeURIComponent(searchName)}&maxResults=5`,
           { headers },
         );
         if (res.ok) {
           const users = await res.json();
-          if (users.length === 1) accountId = users[0].accountId;
+          // Only bind on an exact display-name match — a lone fuzzy hit for a
+          // common name silently linked the WRONG Jira account.
+          if (users.length === 1 && String(users[0].displayName || "").toLowerCase() === searchName.toLowerCase()) {
+            accountId = users[0].accountId;
+          }
         }
       } catch {}
     }
@@ -456,10 +521,10 @@ const toAWSJSON = (v: any): any =>
   v === undefined || v === null ? v : typeof v === "string" ? v : JSON.stringify(v);
 
 /** Build the base+custom Jira field list to request. */
-function buildPreviewFields(extraFields: { id: string; name: string }[]): string[] {
+function buildPreviewFields(extraFields: { id: string; name: string }[], cfg: Record<string, string> = {}): string[] {
   const baseFields = [
     "summary", "issuetype", "assignee", "project",
-    "customfield_10014", "customfield_10016", "customfield_10028",
+    ...spFieldIds(cfg),
     "resolutiondate", "created", "fixVersions", "parent",
   ];
   return Array.from(new Set([...baseFields, ...extraFields.map((f) => f.id)]));
@@ -514,7 +579,7 @@ export async function fetchTicket(client: any, params: { key?: string }): Promis
     "resolutiondate", "fixVersions", "parent", "labels", "created", "updated",
   ].join(",");
 
-  const res = await fetch(`${host}/rest/api/3/issue/${encodeURIComponent(issueKey)}?fields=${fields}`, {
+  const res = await jiraFetch(`${host}/rest/api/3/issue/${encodeURIComponent(issueKey)}?fields=${fields}`, {
     headers: { Authorization: `Basic ${basicAuth(cfg.jira_user_email, cfg.jira_api_token)}`, Accept: "application/json" },
   });
 
@@ -582,9 +647,12 @@ export async function previewImport(client: any, params: PreviewParams): Promise
   const host = cfg.jira_host.replace(/\/$/, "");
   const headers = { Authorization: `Basic ${basicAuth(cfg.jira_user_email, cfg.jira_api_token)}`, Accept: "application/json" };
 
-  // Developer lookup by email — the reliable assignee-matching key.
+  // Developer lookup: email first, Jira accountId as fallback — Jira Cloud
+  // hides emailAddress under privacy settings, which made previews mark every
+  // ticket "Assignee not mapped" even after a successful Sync User IDs run.
   const developers = await listAll(client.models.Developer);
   const devByEmail = new Map(developers.map((d: any) => [String(d.email).toLowerCase(), d]));
+  const devByJiraUserId = new Map(developers.filter((d: any) => d.jiraUserId).map((d: any) => [String(d.jiraUserId).toLowerCase(), d]));
   const projects = await listAll(client.models.Project);
   const projMap = new Map(projects.map((p: any) => [String(p.epicKey).toUpperCase(), p]));
 
@@ -653,10 +721,10 @@ export async function previewImport(client: any, params: PreviewParams): Promise
     jqlClauses.push(`assignee in (${safeEmails.join(",")})`);
   }
   jqlClauses.push(`created < "${endJql}"`, `(resolution is EMPTY OR resolved >= "${startJql}")`);
-  const jqlString = `${jqlClauses.join(" AND ")} ORDER BY created DESC`;
+  const jqlString = `${jqlClauses.join(" AND ")} ORDER BY created ASC`;  // ASC: rows created mid-pagination append past the cursor instead of slipping behind it
 
   const extraFields = parseExtraFields(cfg.jira_custom_fields);
-  const fields = buildPreviewFields(extraFields);
+  const fields = buildPreviewFields(extraFields, cfg);
 
   // Fetch ONE CHUNK of matching issues (up to CHUNK_PAGES pages), resuming
   // from the caller-supplied pageToken. Keeps each AppSync call comfortably
@@ -672,7 +740,7 @@ export async function previewImport(client: any, params: PreviewParams): Promise
     pagesFetched++;
     const bodyPayload: any = { jql: jqlString, maxResults: 100, fields };
     if (nextPageToken) bodyPayload.nextPageToken = nextPageToken;
-    const res = await fetch(`${host}/rest/api/3/search/jql`, {
+    const res = await jiraFetch(`${host}/rest/api/3/search/jql`, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify(bodyPayload),
@@ -722,10 +790,15 @@ export async function previewImport(client: any, params: PreviewParams): Promise
     const issueKey = issue.key;
     const assignee = issue.fields.assignee;
     const assigneeEmail = assignee?.emailAddress?.toLowerCase();
-    const dev = assigneeEmail ? devByEmail.get(assigneeEmail) : null;
+    const assigneeAccountId = assignee?.accountId?.toLowerCase();
+    const dev = (assigneeEmail ? devByEmail.get(assigneeEmail) : null)
+      ?? (assigneeAccountId ? devByJiraUserId.get(assigneeAccountId) : null);
 
     if (rosterOnly && rosterEmails) {
-      if (!assigneeEmail || !rosterEmails.has(assigneeEmail)) continue;
+      // Match by the assignee's visible email OR the roster email of the
+      // accountId-matched developer (Jira may hide emailAddress).
+      const effectiveEmail = assigneeEmail ?? (dev ? String(dev.email).toLowerCase() : null);
+      if (!effectiveEmail || !rosterEmails.has(effectiveEmail)) continue;
     }
 
     const issueProjectKey = issueKey.split("-")[0];
@@ -776,7 +849,7 @@ export async function previewImport(client: any, params: PreviewParams): Promise
       projectName: proj?.name || jiraProjectName,
       issueType: normalizeIssueType(issue.fields.issuetype.name),
       summary: issue.fields.summary,
-      storyPoints: extractStoryPoints(issue.fields),
+      storyPoints: extractStoryPoints(issue.fields, cfg),
       createdDate: issueCreatedRaw ?? null,
       resolutionDate: issue.fields.resolutiondate,
       assigneeId: dev?.id || null,
@@ -967,7 +1040,7 @@ export async function importFinalize(
 
   // Persist the active column filters keyed to this period for next month's pre-fill.
   if (importPeriod && columnFilters) {
-    const existingFilter = (await client.models.JiraImportFilter.list({ filter: { importPeriod: { eq: importPeriod } }, limit: 1 })).data?.[0];
+    const existingFilter = (await listAll(client.models.JiraImportFilter, { filter: { importPeriod: { eq: importPeriod } } }))[0];
     if (existingFilter) await client.models.JiraImportFilter.update({ id: existingFilter.id, columnFilters: toAWSJSON(columnFilters) });
     else await client.models.JiraImportFilter.create({ importPeriod, columnFilters: toAWSJSON(columnFilters) });
   }
@@ -1044,8 +1117,12 @@ async function persistTicketCosts(client: any, importPeriodLabel: string): Promi
   }
 
   // Parallel chunks — sequential writes for 1000+ tickets blow the 30s cap.
+  // Writes go to costSnapshot (preview/analytics estimate). allocatedAmount is
+  // the BOOKED capitalization rollup owned by the period-close engine — this
+  // snapshot used to overwrite it, corrupting the amortization base whenever a
+  // Jira import ran after a close.
   await inChunks(Array.from(updateMap.entries()), 40, async ([id, cost]) => {
-    await client.models.JiraTicket.update({ id, allocatedAmount: cost });
+    await client.models.JiraTicket.update({ id, costSnapshot: cost });
   });
   return { updated: updateMap.size };
 }

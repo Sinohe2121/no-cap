@@ -98,16 +98,21 @@ export default function Step3Projects() {
         setSaving(true);
         setError(null);
         try {
-            for (const [id, patch] of Object.entries(edits)) {
-                const res = await fetch('/api/projects', {
-                    method: 'PUT',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ id, ...patch }),
-                });
-                if (!res.ok) {
-                    const body = await res.json().catch(() => ({}));
-                    throw new Error(body.error || `Failed saving ${id}`);
-                }
+            // Parallel chunks — one serial PUT per edited project made saving
+            // a large period crawl.
+            const entries = Object.entries(edits);
+            for (let i = 0; i < entries.length; i += 10) {
+                await Promise.all(entries.slice(i, i + 10).map(async ([id, patch]) => {
+                    const res = await fetch('/api/projects', {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ id, ...patch }),
+                    });
+                    if (!res.ok) {
+                        const body = await res.json().catch(() => ({}));
+                        throw new Error(body.error || `Failed saving ${id}`);
+                    }
+                }));
             }
             setEdits({});
             // Re-fetch with updated rule predictions

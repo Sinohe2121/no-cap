@@ -22,7 +22,10 @@ backend.periodCosts.resources.cfnResources.cfnFunction.reservedConcurrentExecuti
 backend.memoGenerate.resources.cfnResources.cfnFunction.reservedConcurrentExecutions = 5;
 backend.githubWebhook.resources.cfnResources.cfnFunction.reservedConcurrentExecutions = 5;
 backend.jiraProxy.resources.cfnResources.cfnFunction.reservedConcurrentExecutions = 5;
-backend.periodClose.resources.cfnResources.cfnFunction.reservedConcurrentExecutions = 3;
+// Hard concurrency cap of 1: period close is a destructive reverse-and-
+// regenerate pass with no transactions — two concurrent closes double-book.
+// The in-engine GENERATING status guard is the second layer.
+backend.periodClose.resources.cfnResources.cfnFunction.reservedConcurrentExecutions = 1;
 backend.fluxAnalysis.resources.cfnResources.cfnFunction.reservedConcurrentExecutions = 5;
 backend.githubSync.resources.cfnResources.cfnFunction.reservedConcurrentExecutions = 3;
 backend.bamboohr.resources.cfnResources.cfnFunction.reservedConcurrentExecutions = 3;
