@@ -30,6 +30,10 @@ export async function bambooHr(client: any, action: string, rows: any[]): Promis
   const cfgRows = (await listAll(m.GlobalConfig)).filter((r: any) => ["bamboo_subdomain", "bamboo_api_key"].includes(r.key));
   const cfg: Record<string, string> = {};
   for (const r of cfgRows) cfg[r.key] = r.value;
+  // The API key lives in the write-only IntegrationSecret model (GlobalConfig
+  // copy is legacy — readable by every signed-in user — and wins only if no
+  // secret row exists yet).
+  for (const r of (await listAll(m.IntegrationSecret)).filter((s: any) => s.key === "bamboo_api_key")) cfg.bamboo_api_key = r.value;
   if (!cfg.bamboo_subdomain || !cfg.bamboo_api_key) return { __status: 400, error: "BambooHR is not configured. Go to Admin → Integrations and save your BambooHR subdomain and API key.", configRequired: true };
 
   if (action === "import") {

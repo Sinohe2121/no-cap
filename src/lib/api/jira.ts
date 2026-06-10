@@ -54,18 +54,26 @@ const SAFE_LABEL: Record<string, string> = {
 
 /** GET /api/integrations/jira-config — current config with the token masked. */
 export async function getJiraConfig(): Promise<any> {
-  const rows = (await listAll(client.models.GlobalConfig)).filter((r) => JIRA_KEYS.includes(r.key));
+  const rows = (await listAll(client.models.GlobalConfig)).filter((r) => [...JIRA_KEYS, "jira_api_token_set"].includes(r.key));
   const config: Record<string, string> = {};
+  let tokenSet = false;
   for (const row of rows) {
+    if (row.key === "jira_api_token_set") { tokenSet = row.value === "true"; continue; }
     config[row.key] = row.key === "jira_api_token" ? "••••••••" : row.value;
   }
+  // The token now lives in the write-only IntegrationSecret model; the Lambda
+  // maintains a non-secret jira_api_token_set marker so the UI can show
+  // "configured" without ever reading the token.
+  if (tokenSet && !config.jira_api_token) config.jira_api_token = "••••••••";
   return {
     config,
     isConfigured: !!(config.jira_host && config.jira_user_email && config.jira_api_token),
   };
 }
 
-/** POST /api/integrations/jira-config (no action) — upsert config fields. */
+/** POST /api/integrations/jira-config (no action) — upsert config fields.
+ *  Non-secret fields write GlobalConfig directly; the API token routes through
+ *  the Lambda's save-secret action into the write-only IntegrationSecret model. */
 export async function saveJiraConfig(body: Record<string, any>): Promise<any> {
   const updates: { key: string; value: string }[] = [];
   for (const key of JIRA_KEYS) {
@@ -77,10 +85,17 @@ export async function saveJiraConfig(body: Record<string, any>): Promise<any> {
     throw Object.assign(new Error("No valid fields provided"), { status: 400 });
   }
 
+  const secretUpdates = updates.filter((u) => u.key === "jira_api_token");
+  const plainUpdates = updates.filter((u) => u.key !== "jira_api_token");
+  for (const { key, value } of secretUpdates) {
+    const res = await jiraProxy("save-secret", { key, value });
+    if (res?.ok === false) return res;
+  }
+
   // No native upsert in Amplify Data → list-then-write per key.
   const existing = (await listAll(client.models.GlobalConfig)).filter((r) => JIRA_KEYS.includes(r.key));
   const byKey = new Map(existing.map((r) => [r.key, r]));
-  for (const { key, value } of updates) {
+  for (const { key, value } of plainUpdates) {
     const row = byKey.get(key);
     if (row) await client.models.GlobalConfig.update({ id: row.id, value });
     else await client.models.GlobalConfig.create({ key, value, label: SAFE_LABEL[key] || key });
@@ -105,7 +120,7 @@ export async function getJiraLastSync(): Promise<any> {
  * Sync-Users read.
  */
 export async function jiraProxy(
-  action: "test" | "fields" | "sync" | "sync-users" | "preview" | "import" | "import-finalize" | "ticket",
+  action: "test" | "fields" | "sync" | "sync-users" | "preview" | "import" | "import-finalize" | "ticket" | "save-secret",
   payload?: Record<string, any>,
 ): Promise<any> {
   let res: any;

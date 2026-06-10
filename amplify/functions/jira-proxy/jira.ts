@@ -42,12 +42,40 @@ async function listAll(model: any, options: Record<string, any> = {}): Promise<a
   return out;
 }
 
-/** Read the (small) GlobalConfig table into a key→value map. */
+/** Read the (small) GlobalConfig table into a key→value map, overlaying the
+ *  write-only IntegrationSecret rows (API tokens). Legacy installs may still
+ *  have tokens in GlobalConfig until the first re-save migrates them. */
 async function loadConfig(client: any): Promise<Record<string, string>> {
   const rows = await listAll(client.models.GlobalConfig);
   const cfg: Record<string, string> = {};
   for (const row of rows) cfg[row.key] = row.value;
+  const secrets = await listAll(client.models.IntegrationSecret);
+  for (const row of secrets) cfg[row.key] = row.value;
   return cfg;
+}
+
+// Secrets the client may save (write-only model — the browser can't read them
+// back, so the upsert-by-key has to happen here, server-side).
+const SECRET_KEYS = new Set(["jira_api_token", "bamboo_api_key"]);
+
+export async function saveSecret(client: any, payload: { key?: string; value?: string }): Promise<any> {
+  const key = String(payload?.key || "");
+  const value = String(payload?.value || "");
+  if (!SECRET_KEYS.has(key)) return { ok: false, message: `Unknown secret key: ${key}` };
+  if (!value || value === "••••••••") return { ok: false, message: "Secret value required" };
+  const existing = await listAll(client.models.IntegrationSecret, { filter: { key: { eq: key } } });
+  if (existing.length > 0) {
+    await client.models.IntegrationSecret.update({ id: existing[0].id, value });
+    for (const dupe of existing.slice(1)) await client.models.IntegrationSecret.delete({ id: dupe.id });
+  } else {
+    await client.models.IntegrationSecret.create({ key, value });
+  }
+  // Migrate away the legacy world-readable GlobalConfig copy, and leave a
+  // non-secret marker so the UI can show "configured" without reading the token.
+  const legacy = await listAll(client.models.GlobalConfig, { filter: { key: { eq: key } } });
+  for (const row of legacy) await client.models.GlobalConfig.delete({ id: row.id });
+  await upsertConfig(client, `${key}_set`, "true");
+  return { ok: true, saved: key };
 }
 
 /** Upsert a GlobalConfig row by its unique `key` (no native upsert).
@@ -1048,8 +1076,12 @@ async function persistTicketCosts(client: any, importPeriodLabel: string): Promi
   }
 
   // Parallel chunks — sequential writes for 1000+ tickets blow the 30s cap.
+  // Writes go to costSnapshot (preview/analytics estimate). allocatedAmount is
+  // the BOOKED capitalization rollup owned by the period-close engine — this
+  // snapshot used to overwrite it, corrupting the amortization base whenever a
+  // Jira import ran after a close.
   await inChunks(Array.from(updateMap.entries()), 40, async ([id, cost]) => {
-    await client.models.JiraTicket.update({ id, allocatedAmount: cost });
+    await client.models.JiraTicket.update({ id, costSnapshot: cost });
   });
   return { updated: updateMap.size };
 }

@@ -82,6 +82,7 @@ const schema = a.schema({
       payrollImportId: a.id().required(),
       payrollImport: a.belongsTo("PayrollImport", "payrollImportId"),
     })
+    .secondaryIndexes((index) => [index("payrollImportId").name("payrollEntriesByImportId")])
     .authorization((allow) => [allow.authenticated()]),
 
   // ─── Projects (the capitalizable asset) ──────────────────────────
@@ -127,7 +128,15 @@ const schema = a.schema({
       fixVersion: a.string(),
       customFields: a.json(),
       importPeriod: a.string(), // e.g. "February 2026"
+      // BOOKED capitalized allocation — written exclusively by the period-close
+      // engine (incremented per close, reversed on regenerate). Drives
+      // amortization. Do NOT write estimates here.
       allocatedAmount: a.float().default(0),
+      // Estimated period cost snapshot written by import-finalize for preview/
+      // analytics. Kept separate from allocatedAmount: the snapshot used to
+      // OVERWRITE the booked rollup, corrupting the amortization base whenever
+      // a Jira import ran after a close.
+      costSnapshot: a.float().default(0),
       amortizationMonths: a.integer().default(36),
       firstCapitalizedDate: a.datetime(),
       assigneeId: a.id(),
@@ -140,6 +149,7 @@ const schema = a.schema({
       index("ticketId").name("ticketsByTicketId"),
       index("epicKey").name("ticketsByEpicKey"),
       index("importPeriod").name("ticketsByImportPeriod"),
+      index("assigneeId").name("ticketsByAssigneeId"),
     ])
     .authorization((allow) => [allow.authenticated()]),
 
@@ -148,16 +158,28 @@ const schema = a.schema({
     .model({
       month: a.integer().required(), // 1-12
       year: a.integer().required(),
-      status: a.string().default("OPEN"), // OPEN | CLOSED
+      status: a.string().default("OPEN"), // OPEN | GENERATING | CLOSED
       totalCapitalized: a.float().default(0),
       totalExpensed: a.float().default(0),
       totalAmortization: a.float().default(0),
+      // Control totals persisted at generation time so the payroll tie-out
+      // banner survives reloads (it used to vanish on the first refetch).
+      totalFullyLoadedPayroll: a.float(),
+      controlDelta: a.float(),
+      totalExpensedBugs: a.float(),
+      totalExpensedTasks: a.float(),
+      totalAdjustment: a.float(),
+      // Actor attribution: who last generated entries for this period, when.
+      generatedBy: a.string(),
+      generatedAt: a.datetime(),
       journalEntries: a.hasMany("JournalEntry", "periodId"),
     })
     .secondaryIndexes((index) => [index("year").sortKeys(["month"]).name("periodsByYearMonth")])
-    .authorization((allow) => [allow.authenticated()]),
+    // Clients may read and lock/reopen (update) periods, but only the
+    // period-close Lambda creates them; nobody deletes them from the browser.
+    .authorization((allow) => [allow.authenticated().to(["read", "update"])]),
 
-  // ─── Journal Entries ─────────────────────────────────────────────
+  // ─── Journal Entries (immutable from the client — Lambda writes only) ──
   JournalEntry: a
     .model({
       entryType: a.string().required(), // CAPITALIZATION | AMORTIZATION | EXPENSE | ...
@@ -165,16 +187,22 @@ const schema = a.schema({
       creditAccount: a.string().required(),
       amount: a.float().required(),
       description: a.string(),
+      createdBy: a.string(), // actor attribution (from the close mutation's identity)
       periodId: a.id().required(),
       period: a.belongsTo("AccountingPeriod", "periodId"),
       projectId: a.id(),
       project: a.belongsTo("Project", "projectId"),
       auditTrails: a.hasMany("AuditTrail", "journalEntryId"),
     })
-    .secondaryIndexes((index) => [index("entryType").name("journalEntriesByEntryType")])
-    .authorization((allow) => [allow.authenticated()]),
+    .secondaryIndexes((index) => [
+      index("entryType").name("journalEntriesByEntryType"),
+      index("periodId").name("journalEntriesByPeriodId"),
+    ])
+    // Read-only for signed-in users: the ledger must not be mutable or
+    // deletable from the browser. The close Lambda has schema-level access.
+    .authorization((allow) => [allow.authenticated().to(["read"])]),
 
-  // ─── Audit Trail ─────────────────────────────────────────────────
+  // ─── Audit Trail (immutable from the client — Lambda writes only) ──
   AuditTrail: a
     .model({
       allocatedAmount: a.float().required(),
@@ -185,9 +213,13 @@ const schema = a.schema({
       jiraTicketId: a.id().required(),
       jiraTicket: a.belongsTo("JiraTicket", "jiraTicketId"),
     })
-    .authorization((allow) => [allow.authenticated()]),
+    .secondaryIndexes((index) => [
+      index("journalEntryId").name("auditTrailsByJournalEntryId"),
+      index("jiraTicketId").name("auditTrailsByJiraTicketId"),
+    ])
+    .authorization((allow) => [allow.authenticated().to(["read"])]),
 
-  // ─── Global Configuration (key/value) ────────────────────────────
+  // ─── Global Configuration (key/value — NON-SECRET values only) ───
   GlobalConfig: a
     .model({
       key: a.string().required(),
@@ -196,6 +228,19 @@ const schema = a.schema({
     })
     .secondaryIndexes((index) => [index("key").name("globalConfigByKey")])
     .authorization((allow) => [allow.authenticated()]),
+
+  // ─── Integration Secrets (API tokens) — WRITE-ONLY from the client ──
+  // Jira/BambooHR tokens used to live in GlobalConfig, where any signed-in
+  // user could read them with one list call. Clients may save/rotate/delete a
+  // secret but never read it back; only the integration Lambdas (schema-level
+  // allow.resource grants) read values.
+  IntegrationSecret: a
+    .model({
+      key: a.string().required(), // e.g. "jira_api_token" | "bamboo_api_key"
+      value: a.string().required(),
+    })
+    .secondaryIndexes((index) => [index("key").name("integrationSecretsByKey")])
+    .authorization((allow) => [allow.authenticated().to(["create", "update", "delete"])]),
 
   // ─── R&D Tax Credit — Contract Research (IRC §41) ────────────────
   ContractResearch: a

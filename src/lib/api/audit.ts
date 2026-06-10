@@ -72,6 +72,23 @@ export async function auditAnomalies(): Promise<any> {
     }
   }
 
+  // Write-off candidates: a RETIRED project still carrying NBV keeps amortizing
+  // (booked assets never silently stop) — but the right accounting answer is
+  // usually an impairment/write-off, which is an explicit human decision.
+  const amortTotalByProject = new Map<string, number>();
+  for (const je of journals) {
+    if (!je.projectId || je.entryType !== "AMORTIZATION") continue;
+    amortTotalByProject.set(je.projectId, (amortTotalByProject.get(je.projectId) ?? 0) + je.amount);
+  }
+  for (const project of projects.filter((p) => String(p.status).toUpperCase() === "RETIRED")) {
+    const gross = (capTotalByProject.get(project.id) ?? 0) + (project.startingBalance ?? 0);
+    const amortized = (amortTotalByProject.get(project.id) ?? 0) + (project.startingAmortization ?? 0);
+    const nbv = gross - amortized;
+    if (nbv > 1) {
+      anomalies.push({ id: nextId(), severity: "HIGH", type: "WRITE_OFF_CANDIDATE", title: `Retired Project Carries ${fmt(nbv)} NBV — Write-Off Candidate`, description: `${project.name} is RETIRED but still has ${fmt(nbv)} of un-amortized capitalized cost on the books (gross ${fmt(gross)}, amortized ${fmt(amortized)}). Under ASC 350-40, abandoned or retired software should be written off in the period of retirement rather than continuing to amortize.`, affectedProject: project.name, affectedProjectId: project.id, affectedAmount: nbv, action: "Record an impairment/write-off journal entry for the remaining NBV, or restore the project status if the retirement was accidental." });
+    }
+  }
+
   const order: any = { HIGH: 0, MEDIUM: 1, LOW: 2 };
   anomalies.sort((a, b) => order[a.severity] - order[b.severity]);
   return { count: anomalies.length, anomalies };

@@ -26,7 +26,20 @@ export async function accountingSummary(): Promise<any> {
     .sort((a, b) => b.year - a.year || b.month - a.month)
     .map((p) => {
       const c = totalsByPeriod.get(p.id) ?? { totalCapitalized: 0, totalExpensed: 0, totalAmortization: 0, journalEntryCount: 0 };
-      return { id: p.id, month: p.month, year: p.year, status: p.status, ...c, journalEntries: [], entriesLoaded: false };
+      return {
+        id: p.id, month: p.month, year: p.year, status: p.status, ...c,
+        // Control totals persisted by the close engine — the payroll tie-out
+        // banner reads these (it previously vanished on the first refetch
+        // because they only existed in the close mutation's response).
+        totalFullyLoadedPayroll: p.totalFullyLoadedPayroll ?? undefined,
+        controlDelta: p.controlDelta ?? undefined,
+        totalExpensedBugs: p.totalExpensedBugs ?? undefined,
+        totalExpensedTasks: p.totalExpensedTasks ?? undefined,
+        totalAdjustment: p.totalAdjustment ?? undefined,
+        generatedBy: p.generatedBy ?? null,
+        generatedAt: p.generatedAt ?? null,
+        journalEntries: [], entriesLoaded: false,
+      };
     });
 }
 
