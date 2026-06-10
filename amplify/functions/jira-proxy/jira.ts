@@ -515,24 +515,72 @@ export async function previewImport(client: any, params: PreviewParams): Promise
     }
   }
 
+  // Roster on but nobody qualifies → every ticket would be filtered out anyway;
+  // skip the (expensive) Jira fetch entirely.
+  if (rosterOnly && rosterEmails && rosterEmails.size === 0) {
+    return {
+      tickets: [],
+      customFieldsConfig: parseExtraFields(cfg.jira_custom_fields),
+      buckets: { newInPeriod: [], carryForwardMatched: [], carryForwardUnexpected: [], missingCarryForwards: [] },
+      periodLabel: year && month ? formatPeriodLabel(month, year) : null,
+      previousPeriodLabel: null,
+      previousPeriodFilters: null,
+    };
+  }
+
   // JQL: the universe of tickets a developer worked on during the period —
   // created before period end AND (still open OR resolved on/after period start).
+  //
+  // SCOPING (required to fit AppSync's hard 30s resolver cap on a large Jira
+  // instance — the source app ran this server-side with no such cap):
+  //  • roster filter is pushed INTO the JQL (`assignee in (emails)`) — returns
+  //    the identical result set the in-Lambda roster filter would keep, while
+  //    fetching a tiny fraction of the instance. The in-Lambda filter still
+  //    runs afterward as a no-op double-check.
+  //  • if project keys are configured in Integrations, scope `project in (...)`
+  //    exactly like the sync action does.
   const formatForJql = (d: Date) => d.toISOString().split("T")[0].replace(/-/g, "/");
   const startJql = formatForJql(start);
   const endAux = new Date(end);
   endAux.setDate(endAux.getDate() + 1);
   const endJql = formatForJql(endAux);
-  const jqlString = `created < "${endJql}" AND (resolution is EMPTY OR resolved >= "${startJql}") ORDER BY created DESC`;
+
+  const jqlClauses: string[] = [];
+  const JIRA_KEY_RE = /^[A-Z][A-Z0-9_]{0,9}$/;
+  const projectKeys = (cfg.jira_project_keys || "")
+    .split(",").map((k) => k.trim().toUpperCase()).filter((k) => JIRA_KEY_RE.test(k));
+  if (projectKeys.length > 0) jqlClauses.push(`project in (${projectKeys.join(",")})`);
+  if (rosterOnly && rosterEmails && rosterEmails.size > 0) {
+    // Emails embedded in JQL strings — strip quote/backslash chars defensively.
+    const safeEmails = Array.from(rosterEmails)
+      .map((e) => e.replace(/["\\]/g, ""))
+      .map((e) => `"${e}"`);
+    jqlClauses.push(`assignee in (${safeEmails.join(",")})`);
+  }
+  jqlClauses.push(`created < "${endJql}"`, `(resolution is EMPTY OR resolved >= "${startJql}")`);
+  const jqlString = `${jqlClauses.join(" AND ")} ORDER BY created DESC`;
 
   const extraFields = parseExtraFields(cfg.jira_custom_fields);
   const fields = buildPreviewFields(extraFields);
 
-  // Fetch all matching issues (paginated).
+  // Fetch all matching issues (paginated). Page cap: AppSync kills the resolver
+  // at 30s flat — better to return a partial result WITH a visible warning than
+  // an opaque "Execution timed out". With roster/project scoping the cap is
+  // never hit in practice.
+  const MAX_PAGES = 25;
+  let pagesFetched = 0;
+  let truncated = false;
   const allIssues: any[] = [];
   const seenKeys = new Set<string>();
   let nextPageToken: string | undefined = undefined;
   let hasMore = true;
   while (hasMore) {
+    if (pagesFetched >= MAX_PAGES) {
+      truncated = true;
+      console.warn(`Jira preview hit the ${MAX_PAGES}-page cap (${allIssues.length} issues) — narrow the query (roster filter / project keys).`);
+      break;
+    }
+    pagesFetched++;
     const bodyPayload: any = { jql: jqlString, maxResults: 100, fields };
     if (nextPageToken) bodyPayload.nextPageToken = nextPageToken;
     const res = await fetch(`${host}/rest/api/3/search/jql`, {
@@ -697,6 +745,7 @@ export async function previewImport(client: any, params: PreviewParams): Promise
     periodLabel,
     previousPeriodLabel: previousLabel,
     previousPeriodFilters,
+    ...(truncated ? { truncated: true, warning: `Query too broad — only the first ${allIssues.length} issues were scanned. Enable the roster filter or set Project Keys in Integrations to narrow it.` } : {}),
   };
 }
 
