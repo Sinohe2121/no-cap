@@ -11,7 +11,7 @@
  */
 import {
   calculatePeriodCosts,
-  classifyTicket,
+  classifyTicketFull,
   isTicketActiveInPeriod,
   formatPeriodLabel,
   calculateTicketAmortization,
@@ -156,6 +156,11 @@ export async function closePeriod(client: any, month: number, year: number): Pro
   const projectNameMap = new Map(allProjects.map((p: any) => [p.id, p.name]));
   const rules = await loadRules(client);
   const capitalizableStatuses = await loadCapStatuses(client);
+  // Same standard the allocation engine applied — classification re-derivations
+  // below MUST match calculatePeriodCosts (including the ASU 2025-06 gates) or
+  // audit trails disagree with the journal entries they substantiate.
+  const accountingStandard = (await configVal(client, "ACCOUNTING_STANDARD")) || "ASC_350_40";
+  const classify = (t: any, proj: any) => classifyTicketFull(rules, t, proj, capitalizableStatuses, accountingStandard);
   // Logic Matrix variables (admin → accounting standard):
   //  • CAPITALIZATION_THRESHOLD — minimum period capitalizable cost per project;
   //    below it the amount is EXPENSED instead (0 = gate off).
@@ -171,7 +176,7 @@ export async function closePeriod(client: any, month: number, year: number): Pro
   for (const t of periodTickets) { const key = `${t.projectId}::${t.assigneeId}`; const arr = ticketLookup.get(key) ?? []; arr.push(t); ticketLookup.set(key, arr); }
   const bugSpFallback = parseFloat((await configVal(client, "BUG_SP_FALLBACK")) ?? "1") || 1;
   const otherSpFallback = parseFloat((await configVal(client, "OTHER_SP_FALLBACK")) ?? "1") || 1;
-  const appliedSP = (t: any) => (t.storyPoints > 0 ? t.storyPoints : t.issueType.toUpperCase() === "BUG" ? bugSpFallback : otherSpFallback);
+  const appliedSP = (t: any) => (t.storyPoints > 0 ? t.storyPoints : (t.issueType || "").toUpperCase() === "BUG" ? bugSpFallback : otherSpFallback);
 
   // ── STEP 2: capitalization entries ──
   // Audit-trail rows are COLLECTED here and bulk-created in parallel chunks
@@ -196,7 +201,7 @@ export async function closePeriod(client: any, month: number, year: number): Pro
       const proj = r.projectBreakdown.find((p) => p.projectId === projectId && p.isCapitalizable && p.amount > 0);
       if (!proj) continue;
       const capProject = projectMap.get(projectId) ?? null;
-      const capTickets = (ticketLookup.get(`${projectId}::${r.developerId}`) ?? []).filter((t) => classifyTicket(rules, t, capProject, capitalizableStatuses) === "CAPITALIZE");
+      const capTickets = (ticketLookup.get(`${projectId}::${r.developerId}`) ?? []).filter((t) => classify(t, capProject) === "CAPITALIZE");
       const localPoints = capTickets.reduce((s, t) => s + appliedSP(t), 0);
       for (const ticket of capTickets) {
         const alloc = localPoints > 0 ? proj.amount * (appliedSP(ticket) / localPoints) : 0;
@@ -230,7 +235,12 @@ export async function closePeriod(client: any, month: number, year: number): Pro
     for (const r of costResults) {
       const proj = r.projectBreakdown.find((p) => p.projectId === projectId && !p.isCapitalizable && p.bugAmount > 0);
       if (!proj) continue;
-      const bugTickets = (ticketLookup.get(`${projectId}::${r.developerId}`) ?? []).filter((t) => t.issueType.toUpperCase() === "BUG");
+      // Only tickets that were actually classified EXPENSE belong on an expense
+      // entry's audit trail — the engine's bugAmount covers exactly these. (A
+      // bare issueType filter would also catch bugs a custom rule capitalizes.)
+      const expProject = projectMap.get(projectId) ?? null;
+      const bugTickets = (ticketLookup.get(`${projectId}::${r.developerId}`) ?? [])
+        .filter((t) => (t.issueType || "").toUpperCase() === "BUG" && classify(t, expProject) === "EXPENSE");
       const pts = bugTickets.reduce((s, t) => s + appliedSP(t), 0);
       for (const ticket of bugTickets) pendingAudits.push({ journalEntryId: entry.id, jiraTicketId: ticket.id, developerName: r.developerName, ticketId: ticket.ticketId, allocatedAmount: pts > 0 ? proj.bugAmount * (appliedSP(ticket) / pts) : 0 });
     }
@@ -244,7 +254,13 @@ export async function closePeriod(client: any, month: number, year: number): Pro
       for (const r of costResults) {
         const proj = r.projectBreakdown.find((p) => p.projectId === projectId && !p.isCapitalizable && p.taskAmount > 0);
         if (!proj) continue;
-        const taskTickets = (ticketLookup.get(`${projectId}::${r.developerId}`) ?? []).filter((t) => t.issueType.toUpperCase() !== "BUG");
+        // Restrict to tickets classified EXPENSE — the old issueType!=="BUG"
+        // filter also swept in the developer's CAPITALIZED stories on the same
+        // project, spreading expense dollars over capitalized tickets in the
+        // audit trail.
+        const expProject = projectMap.get(projectId) ?? null;
+        const taskTickets = (ticketLookup.get(`${projectId}::${r.developerId}`) ?? [])
+          .filter((t) => (t.issueType || "").toUpperCase() !== "BUG" && classify(t, expProject) === "EXPENSE");
         const pts = taskTickets.reduce((s, t) => s + appliedSP(t), 0);
         for (const ticket of taskTickets) pendingAudits.push({ journalEntryId: entry.id, jiraTicketId: ticket.id, developerName: r.developerName, ticketId: ticket.ticketId, allocatedAmount: pts > 0 ? proj.taskAmount * (appliedSP(ticket) / pts) : 0 });
       }
@@ -258,7 +274,7 @@ export async function closePeriod(client: any, month: number, year: number): Pro
   const amortTickets = allTicketsRaw
     .filter((t: any) => (t.allocatedAmount || 0) > 0 && t.resolutionDate && new Date(t.resolutionDate) < startDate)
     .map((t: any) => ({ ...t, project: t.projectId ? projectMap.get(t.projectId) ?? null : null }))
-    .filter((t: any) => classifyTicket(rules, t, t.project, capitalizableStatuses) === "CAPITALIZE");
+    .filter((t: any) => classify(t, t.project) === "CAPITALIZE");
   const projectAmortCharges: Record<string, { amount: number; projectName: string; ticketDetails: any[] }> = {};
   for (const ticket of amortTickets) {
     const amort = calculateTicketAmortization(ticket.allocatedAmount, ticket.amortizationMonths ?? defaultAmortLife, new Date(ticket.resolutionDate), asOfDate);

@@ -14,7 +14,13 @@ import { PROVIDER_DEFAULTS, buildFluxPrompt } from "./prompt";
 export const handler: Schema["fluxAnalysis"]["functionHandler"] = async (event) => {
   const { comparisonData, prompt, labelA, labelB } = event.arguments as any;
   if (!comparisonData || !prompt) throw new Error("comparisonData and prompt are required");
-  const data = typeof comparisonData === "string" ? JSON.parse(comparisonData) : comparisonData;
+  let data: any;
+  try {
+    data = typeof comparisonData === "string" ? JSON.parse(comparisonData) : comparisonData;
+  } catch {
+    throw new Error("comparisonData is not valid JSON");
+  }
+  if (!data?.periodA || !data?.periodB) throw new Error("comparisonData must include periodA and periodB");
 
   const cfg = (await client.models.LlmConfig.list({ limit: 1 })).data?.[0];
   if (!cfg) throw new Error("No LLM provider configured. Go to Admin → AI Configuration.");

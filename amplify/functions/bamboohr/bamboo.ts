@@ -34,7 +34,10 @@ export async function bambooHr(client: any, action: string, rows: any[]): Promis
 
   if (action === "import") {
     if (!Array.isArray(rows) || rows.length === 0) return { __status: 400, error: "rows array required for import" };
-    const existingEmails = new Set((await listAll(m.Developer)).map((d: any) => String(d.email)));
+    // Lowercase when building the set — the membership check below lowercases,
+    // so a mixed-case roster email was invisible to the dedupe (duplicate devs
+    // → double-counted payroll matching).
+    const existingEmails = new Set((await listAll(m.Developer)).map((d: any) => String(d.email).toLowerCase()));
     let imported = 0, skipped = 0;
     const errors: string[] = [];
     for (const row of rows) {
@@ -57,7 +60,7 @@ export async function bambooHr(client: any, action: string, rows: any[]): Promis
     return { __status: res.status, error: msg };
   }
   const data = (await res.json()) as { employees: any[] };
-  const existingEmails = new Set((await listAll(m.Developer)).map((d: any) => String(d.email)));
+  const existingEmails = new Set((await listAll(m.Developer)).map((d: any) => String(d.email).toLowerCase()));
   const preview = (data.employees || [])
     .filter((e) => e.status === "Active" && e.workEmail)
     .map((e) => ({ bambooId: e.id, name: e.displayName, email: e.workEmail?.toLowerCase(), role: mapRole(e.jobTitle), jobTitle: e.jobTitle, monthlySalary: 0, jiraUserId: "", alreadyExists: existingEmails.has(e.workEmail?.toLowerCase()) }));
