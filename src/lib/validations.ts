@@ -180,11 +180,6 @@ export const JiraConfigSchema = z.object({
     })).optional(),
 });
 
-export const BambooHRConfigSchema = z.object({
-    subdomain: z.string().min(1, 'Subdomain is required'),
-    apiKey: z.string().min(1, 'API key is required'),
-});
-
 export const JiraImportSchema = z.object({
     tickets: z.array(z.object({
         ticketId: z.string(),

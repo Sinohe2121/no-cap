@@ -41,7 +41,7 @@ const ADMIN_CARDS = [
     },
     {
         title: 'Integrations',
-        desc: 'Review pipeline syncs natively bounding BambooHR, Jira APIs, and system-wide extraction nodes.',
+        desc: 'Review pipeline syncs bounding Jira/GitHub APIs and system-wide extraction nodes.',
         href: '/integrations',
         icon: RefreshCw,
         color: '#21944E',

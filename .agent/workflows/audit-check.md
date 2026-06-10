@@ -48,7 +48,7 @@ grep -rn "import.*zod\|z\.object\|z\.string" src/ --include="*.ts" --include="*.
 
 9. **CSV injection** — Check CSV export for formula injection prevention (values starting with `=`, `+`, `-`, `@`).
 
-10. **Credential storage** — Check if API tokens (Jira, GitHub, BambooHR) are stored encrypted or plaintext in the database.
+10. **Credential storage** — Check if API tokens (Jira, GitHub) are stored encrypted or plaintext in the database.
 
 ### Pass 2 — Bug Scan
 

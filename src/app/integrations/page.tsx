@@ -90,13 +90,6 @@ export default function IntegrationsPage() {
     const [ghFilter, setGhFilter] = useState('ALL');
 
     // Roster Sync state
-    const [bambooSubdomain, setBambooSubdomain] = useState('');
-    const [bambooKey, setBambooKey] = useState('');
-    const [bambooPreview, setBambooPreview] = useState<{ name: string; email: string; role: string; jobTitle: string; alreadyExists: boolean; selected?: boolean }[]>([]);
-    const [bambooPreviewing, setBambooPreviewing] = useState(false);
-    const [bambooImporting, setBambooImporting] = useState(false);
-    const [bambooResult, setBambooResult] = useState<string | null>(null);
-    const [bambooError, setBambooError] = useState<string | null>(null);
     const [rosterDragging, setRosterDragging] = useState(false);
     const rosterFileRef = useRef<HTMLInputElement>(null);
     const [rosterPreview, setRosterPreview] = useState<{ name: string; email: string; role: string; monthlySalary: number; alreadyExists: boolean }[]>([]);
@@ -412,35 +405,6 @@ export default function IntegrationsPage() {
     };
 
     // ── Roster Sync ───────────────────────────────────────────────────────────
-    const previewBamboo = async () => {
-        setBambooPreviewing(true);
-        setBambooError(null);
-        try {
-            const r = await fetch('/api/integrations/bamboohr', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ subdomain: bambooSubdomain, apiKey: bambooKey, action: 'preview' }),
-            });
-            const d = await r.json();
-            if (!r.ok) { setBambooError(d.error); return; }
-            setBambooPreview(d.preview.map((e: { name: string; email: string; role: string; jobTitle: string; alreadyExists: boolean }) => ({ ...e, selected: !e.alreadyExists })));
-        } finally { setBambooPreviewing(false); }
-    };
-
-    const importBamboo = async () => {
-        setBambooImporting(true);
-        setBambooResult(null);
-        const selected = bambooPreview.filter((e) => e.selected);
-        const r = await fetch('/api/integrations/bamboohr', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ subdomain: bambooSubdomain, apiKey: bambooKey, action: 'import', rows: selected }),
-        });
-        const d = await r.json();
-        setBambooResult(`✓ Imported ${d.imported}, skipped ${d.skipped} duplicates${d.errors?.length ? `, ${d.errors.length} errors` : ''}`);
-        setBambooPreview([]);
-        setBambooImporting(false);
-    };
 
     const handleRosterFile = async (file: File) => {
         setRosterPreviewing(true);
@@ -1095,53 +1059,11 @@ export default function IntegrationsPage() {
                     </div>
                     <div>
                         <h2 className="text-sm font-semibold" style={{ color: '#3F4450' }}>Employee Roster Sync</h2>
-                        <p className="text-xs" style={{ color: '#A4A9B6' }}>Import developers from BambooHR or CSV upload</p>
+                        <p className="text-xs" style={{ color: '#A4A9B6' }}>Import developers from a CSV upload</p>
                     </div>
                 </div>
 
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                    {/* BambooHR */}
-                    <div className="rounded-xl p-4" style={{ background: '#F6F6F9' }}>
-                        <p className="text-xs font-semibold mb-3" style={{ color: '#3F4450' }}>BambooHR</p>
-                        <div className="space-y-3 mb-3">
-                            <div>
-                                <label className="form-label" style={{ fontSize: 10 }}>Subdomain</label>
-                                <input className="form-input" placeholder="mycompany" value={bambooSubdomain} onChange={(e) => setBambooSubdomain(e.target.value)} />
-                            </div>
-                            <div>
-                                <label className="form-label" style={{ fontSize: 10 }}>API Key <span className="font-normal" style={{ color: '#A4A9B6' }}>(not stored)</span></label>
-                                <input type="password" className="form-input" placeholder="••••••••••••" value={bambooKey} onChange={(e) => setBambooKey(e.target.value)} />
-                            </div>
-                        </div>
-                        <button onClick={previewBamboo} disabled={!bambooSubdomain || !bambooKey || bambooPreviewing} className="btn-primary w-full justify-center mb-3">
-                            {bambooPreviewing ? <RefreshCw className="w-4 h-4 animate-spin" /> : null}
-                            {bambooPreviewing ? 'Loading...' : 'Preview Employees'}
-                        </button>
-                        {bambooError && <p className="text-xs mb-2" style={{ color: '#FA4338' }}>{bambooError}</p>}
-                        {bambooResult && <p className="text-xs" style={{ color: '#21944E' }}>{bambooResult}</p>}
-                        {bambooPreview.length > 0 && (
-                            <div>
-                                <div className="max-h-48 overflow-y-auto rounded-lg border mb-3" style={{ borderColor: '#E2E4E9' }}>
-                                    {bambooPreview.map((emp, i) => (
-                                        <div key={i} className="flex items-center gap-2 px-3 py-2" style={{ borderBottom: '1px solid #F6F6F9', background: '#fff' }}>
-                                            <input type="checkbox" checked={!!emp.selected && !emp.alreadyExists} disabled={emp.alreadyExists}
-                                                onChange={() => setBambooPreview((prev) => prev.map((e, j) => j === i ? { ...e, selected: !e.selected } : e))} />
-                                            <div className="flex-1 min-w-0">
-                                                <p className="text-xs font-semibold truncate" style={{ color: '#3F4450' }}>{emp.name}</p>
-                                                <p className="text-[10px] truncate" style={{ color: '#A4A9B6' }}>{emp.email}</p>
-                                            </div>
-                                            <span className="badge text-[10px]" style={{ background: '#E8F4F8', color: '#4141A2' }}>{emp.role}</span>
-                                            {emp.alreadyExists && <span className="text-[10px]" style={{ color: '#A4A9B6' }}>exists</span>}
-                                        </div>
-                                    ))}
-                                </div>
-                                <button onClick={importBamboo} disabled={bambooImporting || !bambooPreview.some((e) => e.selected && !e.alreadyExists)} className="btn-primary w-full justify-center">
-                                    {bambooImporting ? 'Importing...' : `Import ${bambooPreview.filter((e) => e.selected && !e.alreadyExists).length} Employees`}
-                                </button>
-                            </div>
-                        )}
-                    </div>
-
+                <div className="grid grid-cols-1 gap-6">
                     {/* CSV Import */}
                     <div className="rounded-xl p-4" style={{ background: '#F6F6F9' }}>
                         <p className="text-xs font-semibold mb-1" style={{ color: '#3F4450' }}>CSV Import</p>

@@ -82,7 +82,7 @@ const PERMISSION_CATEGORIES: PermissionCategory[] = [
     {
         category: 'Administration',
         permissions: [
-            { key: 'MANAGE_INTEGRATIONS', label: 'Configure & trigger Jira/GitHub/BambooHR syncs', confidential: false },
+            { key: 'MANAGE_INTEGRATIONS', label: 'Configure & trigger Jira/GitHub syncs', confidential: false },
             { key: 'MANAGE_USERS', label: 'Provision users & edit role permissions', confidential: true },
             { key: 'EDIT_SYSTEM_CONFIG', label: 'Edit accounting standard, fiscal year, branding', confidential: false },
         ],
