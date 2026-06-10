@@ -159,14 +159,25 @@ function AuditPackTab({ periods }: { periods: { month: number; year: number; sta
                 <div className="flex items-center gap-2">
                     <label className="form-label mb-0">Year</label>
                     <select value={selYear} onChange={(e) => setSelYear(+e.target.value)} className="form-select" style={{ width: 100 }}>
-                        {[2023, 2024, 2025, 2026].map((y) => <option key={y}>{y}</option>)}
+                        {Array.from({ length: new Date().getFullYear() - 2022 + 1 }, (_, i) => 2023 + i).map((y) => <option key={y}>{y}</option>)}
                     </select>
                 </div>
                 <button onClick={load} className="btn-ghost"><RefreshCw className="w-4 h-4" /> Refresh</button>
                 {packData && (
                     <div className="flex items-center gap-2" style={{ marginLeft: 'auto' }}>
                         <button
-                            onClick={() => window.open(`/api/audit/export?month=${selMonth}&year=${selYear}`, '_blank')}
+                            onClick={async () => {
+                                // The adapter only intercepts fetch — window.open
+                                // hits the static host and 404s.
+                                const res = await fetch(`/api/audit/export?month=${selMonth}&year=${selYear}`);
+                                if (!res.ok) { alert('Export failed — generate journal entries for this period first.'); return; }
+                                const url = URL.createObjectURL(await res.blob());
+                                const a = document.createElement('a');
+                                a.href = url;
+                                a.download = `master-export-${MONTH_NAMES[selMonth - 1]}-${selYear}.csv`;
+                                a.click();
+                                URL.revokeObjectURL(url);
+                            }}
                             className="btn-primary"
                             title="Download comprehensive export with payroll, tickets, projects, and amortization data"
                         >
@@ -347,7 +358,7 @@ function CommentaryTab() {
                 <div className="flex items-center gap-2">
                     <label className="form-label mb-0">Year</label>
                     <select value={selYear} onChange={(e) => setSelYear(+e.target.value)} className="form-select" style={{ width: 100 }}>
-                        {[2023, 2024, 2025, 2026].map((y) => <option key={y}>{y}</option>)}
+                        {Array.from({ length: new Date().getFullYear() - 2022 + 1 }, (_, i) => 2023 + i).map((y) => <option key={y}>{y}</option>)}
                     </select>
                 </div>
                 <button onClick={load} className="btn-ghost"><RefreshCw className="w-4 h-4" /> Refresh</button>

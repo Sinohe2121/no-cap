@@ -24,7 +24,7 @@ import { getAdmin, putAdmin, postAdmin } from "./api/admin";
 import { listTickets, getTicket } from "./api/tickets";
 import { teamView } from "./api/teams";
 import { getProject, getProjectTickets, getProjectAmortization, putProjectAmortization, getProjectAuditTrail } from "./api/projectsDetail";
-import { listPeriods, getJournalEntry, getPeriodEntries, accountingSummary, updatePeriodStatus } from "./api/accounting";
+import { listPeriods, getJournalEntry, getPeriodEntries, accountingSummary, updatePeriodStatus, accountingExport } from "./api/accounting";
 import { payrollPeriods, payrollPeriod, payrollRegister } from "./api/payroll";
 import { rollForward, financialReport, quarterlyPl, payrollAudit } from "./api/accountingReports";
 import { costAllocation, ticketMatrix } from "./api/costAllocation";
@@ -694,6 +694,7 @@ const routes: Route[] = [
   { method: "GET", re: /^\/api\/accounting\/financial-report$/, handler: async ({ query }) => financialReport(query) },
   { method: "GET", re: /^\/api\/accounting\/quarterly-pl$/, handler: async ({ query }) => quarterlyPl(query) },
   { method: "GET", re: /^\/api\/accounting\/payroll-audit$/, handler: async ({ query }) => payrollAudit(query) },
+  { method: "GET", re: /^\/api\/accounting\/export$/, handler: async ({ query }) => accountingExport(query) },
   { method: "GET", re: /^\/api\/accounting\/(?<id>[^/]+)\/entries$/, handler: async ({ params }) => getPeriodEntries(params.id) },
   { method: "GET", re: /^\/api\/accounting\/(?<id>[^/]+)$/, handler: async ({ params }) => getJournalEntry(params.id) },
 

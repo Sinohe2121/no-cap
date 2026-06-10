@@ -56,7 +56,7 @@ export async function rollForward(query: URLSearchParams): Promise<any> {
 export async function financialReport(query: URLSearchParams): Promise<any> {
   const filterStart = query.get("start") ? new Date(query.get("start") + "T00:00:00") : new Date("2000-01-01");
   const filterEnd = query.get("end") ? new Date(query.get("end") + "T23:59:59") : new Date("2100-12-31");
-  const { journals, periods } = await journalsWithPeriod();
+  const [{ journals, periods }, projects] = await Promise.all([journalsWithPeriod(), listAll(client.models.Project)]);
   const jeByPeriod = new Map<string, any[]>();
   for (const j of journals) { const arr = jeByPeriod.get(j.periodId) ?? []; arr.push(j); jeByPeriod.set(j.periodId, arr); }
   const allPeriods = [...periods].sort((a, b) => a.year - b.year || a.month - b.month);
@@ -64,8 +64,12 @@ export async function financialReport(query: URLSearchParams): Promise<any> {
   const exp = (id: string) => (jeByPeriod.get(id) ?? []).filter((e) => ["EXPENSE", "EXPENSE_BUG", "EXPENSE_TASK"].includes(e.entryType)).reduce((s, e) => s + e.amount, 0);
   const amort = (id: string) => (jeByPeriod.get(id) ?? []).filter((e) => e.entryType === "AMORTIZATION").reduce((s, e) => s + e.amount, 0);
 
+  // Seed the cumulative Balance Sheet with legacy opening balances so it ties
+  // to the roll-forward (which includes startingBalance/startingAmortization
+  // per project). Without this the two reports disagree by every legacy asset.
   const cumulative = new Map<string, { cap: number; accAmort: number }>();
-  let runCap = 0, runAccAmort = 0;
+  let runCap = projects.reduce((s, p) => s + (p.startingBalance ?? 0), 0);
+  let runAccAmort = projects.reduce((s, p) => s + (p.startingAmortization ?? 0), 0);
   for (const p of allPeriods) { runCap += cap(p.id); runAccAmort += amort(p.id); cumulative.set(p.id, { cap: runCap, accAmort: runAccAmort }); }
 
   const inWindow = allPeriods.filter((p) => { const d = new Date(p.year, p.month - 1, 1); return d >= filterStart && d <= filterEnd; });
@@ -112,7 +116,9 @@ export async function quarterlyPl(query: URLSearchParams): Promise<any> {
     const key = `${period.year}-Q${q}`;
     quarterMap[key] ??= { label: `Q${q} ${period.year}`, rdExpense: 0, amortExpense: 0, capitalized: 0 };
     for (const je of jeByPeriod.get(period.id) ?? []) {
-      if (je.entryType === ENTRY_TYPES.EXPENSE) quarterMap[key].rdExpense += je.amount;
+      // The close engine writes EXPENSE_BUG/EXPENSE_TASK (never bare EXPENSE) —
+      // matching only "EXPENSE" reported $0 R&D expense in the Quarterly P&L.
+      if ([ENTRY_TYPES.EXPENSE, ENTRY_TYPES.EXPENSE_BUG, ENTRY_TYPES.EXPENSE_TASK].includes(je.entryType)) quarterMap[key].rdExpense += je.amount;
       else if (je.entryType === ENTRY_TYPES.AMORTIZATION) quarterMap[key].amortExpense += je.amount;
       else if (je.entryType === ENTRY_TYPES.CAPITALIZATION) quarterMap[key].capitalized += je.amount;
     }
@@ -140,12 +146,18 @@ export async function payrollAudit(query: URLSearchParams): Promise<any> {
   const developers = costResults
     .map((r) => {
       const total = r.allocatedAmount + r.expensedAmount;
-      return { name: r.developerName, capitalized: r.allocatedAmount, expensed: r.expensedAmount, total, totalPayroll: r.loadedCost, delta: total - r.loadedCost };
+      // loadedCost = netCost (allocated+expensed) + meetingAdjustment, so the
+      // tie-out delta must add the meeting adjustment back — the old formula
+      // (total − loadedCost) flagged a false variance of −meetingAdjustment on
+      // every developer whenever MEETING_TIME_RATE > 0.
+      const meetingAdjustment = r.meetingAdjustment ?? 0;
+      return { name: r.developerName, capitalized: r.allocatedAmount, expensed: r.expensedAmount, meetingAdjustment, total, totalPayroll: r.loadedCost, delta: total + meetingAdjustment - r.loadedCost };
     })
     .sort((a, b) => a.name.localeCompare(b.name));
   const totals = {
     capitalized: developers.reduce((s, d) => s + d.capitalized, 0),
     expensed: developers.reduce((s, d) => s + d.expensed, 0),
+    meetingAdjustment: developers.reduce((s, d) => s + d.meetingAdjustment, 0),
     total: developers.reduce((s, d) => s + d.total, 0),
     totalPayroll: developers.reduce((s, d) => s + d.totalPayroll, 0),
     delta: developers.reduce((s, d) => s + d.delta, 0),

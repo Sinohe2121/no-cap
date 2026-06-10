@@ -35,6 +35,42 @@ export async function updatePeriodStatus(body: any): Promise<any> {
   return (await client.models.AccountingPeriod.update({ id: body.periodId, status: body.status })).data;
 }
 
+// GET /api/accounting/export?month&year — journal-entries CSV for one period.
+// (The old UI navigated to this path, which had no handler at all — the
+// "Download CSV" button 404'd.)
+const csvCell = (v: unknown): string => {
+  const s = String(v ?? "");
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+export async function accountingExport(query: URLSearchParams): Promise<any> {
+  const month = parseInt(query.get("month") || "0", 10);
+  const year = parseInt(query.get("year") || "0", 10);
+  if (!month || month < 1 || month > 12 || !year) return { __status: 400, error: "Valid month and year required" };
+  const [periods, projects] = await Promise.all([
+    listAll(client.models.AccountingPeriod),
+    listAll(client.models.Project),
+  ]);
+  const period = periods.find((p) => p.month === month && p.year === year);
+  if (!period) return { __status: 404, error: "Period not found — generate journal entries first" };
+  const entries = await listAll(client.models.JournalEntry, { filter: { periodId: { eq: period.id } } });
+  const projName = new Map(projects.map((p) => [p.id, p.name]));
+  const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+  const lines = [
+    ["Entry Type", "Project", "Debit Account", "Credit Account", "Amount", "Description"].join(","),
+    ...[...entries]
+      .sort((a, b) => String(a.entryType).localeCompare(String(b.entryType)) || (b.amount ?? 0) - (a.amount ?? 0))
+      .map((e) => [
+        csvCell(e.entryType),
+        csvCell(e.projectId ? projName.get(e.projectId) ?? e.projectId : "Period Adjustment"),
+        csvCell(e.debitAccount),
+        csvCell(e.creditAccount),
+        (e.amount ?? 0).toFixed(2),
+        csvCell(e.description),
+      ].join(",")),
+  ];
+  return { __csv: lines.join("\n"), __filename: `journal-entries-${MONTHS[month - 1]}-${year}.csv` };
+}
+
 export async function listPeriods(): Promise<any> {
   const [periods, journals] = await Promise.all([
     listAll(client.models.AccountingPeriod),
