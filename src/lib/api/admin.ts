@@ -50,12 +50,38 @@ async function loadRoles(): Promise<any[]> {
   return DEFAULT_ROLES;
 }
 
+/**
+ * Default GlobalConfig rows — mirrors the source app's prisma/seed.ts (which
+ * never ran against this database; data migration was deferred). The admin
+ * Logic Matrix card only renders rows that EXIST, so on first load we create
+ * any missing defaults. Idempotent: existing rows are never overwritten.
+ * MEETING_TIME_RATE isn't in the original seed but is part of the Logic
+ * Matrix card; seeded at the engine default (0) so it's editable in the UI.
+ */
+const SEED_CONFIGS = [
+  { key: "FRINGE_BENEFIT_RATE", value: "0.28", label: "Fringe Benefit Rate (multiplier on salary)" },
+  { key: "DEFAULT_AMORTIZATION_LIFE", value: "36", label: "Default Amortization Life (months)" },
+  { key: "CAPITALIZATION_THRESHOLD", value: "0", label: "Capitalization Threshold Override ($)" },
+  { key: "ACCOUNTING_STANDARD", value: "ASC_350_40", label: "Active Accounting Standard" },
+  { key: "BUG_SP_FALLBACK", value: "1", label: "Bug Story Point (Fallback)" },
+  { key: "OTHER_SP_FALLBACK", value: "1", label: "Other Task Story Point (Fallback)" },
+  { key: "MEETING_TIME_RATE", value: "0", label: "Meeting Time Rate (Disqualifier)" },
+];
+
 export async function getAdmin(): Promise<any> {
-  const [configs, users, roles] = await Promise.all([
-    listAll(client.models.GlobalConfig),
+  let configs = await listAll(client.models.GlobalConfig);
+  const [users, roles] = await Promise.all([
     listAll(client.models.User),
     loadRoles(),
   ]);
+  const presentKeys = new Set(configs.map((c: any) => c.key));
+  const missing = SEED_CONFIGS.filter((s) => !presentKeys.has(s.key));
+  if (missing.length > 0) {
+    const created = await Promise.all(
+      missing.map(async (s) => (await client.models.GlobalConfig.create(s)).data),
+    );
+    configs = [...configs, ...created.filter(Boolean)];
+  }
   configs.sort((a, b) => String(a.key).localeCompare(String(b.key)));
   users.sort((a, b) => String(b.createdAt ?? "").localeCompare(String(a.createdAt ?? "")));
   return {
