@@ -16,6 +16,7 @@ export default function IntegrationsPage() {
     const [jiraProjectKeys, setJiraProjectKeys] = useState(''); // comma-separated string
     const [jiraProjectKeyInput, setJiraProjectKeyInput] = useState(''); // tag input
     const [jiraSyncDays, setJiraSyncDays] = useState('90');
+    const [jiraSpField, setJiraSpField] = useState('');
     const [jiraCustomFields, setJiraCustomFields] = useState<{ id: string; name: string }[]>([]);
     const [jiraConfigSaving, setJiraConfigSaving] = useState(false);
     const [jiraConfigSaved, setJiraConfigSaved] = useState(false);
@@ -72,6 +73,7 @@ export default function IntegrationsPage() {
                     setJiraTokenMasked(!!d.config.jira_api_token);
                     setJiraProjectKeys(d.config.jira_project_keys || '');
                     setJiraSyncDays(d.config.jira_sync_days || '90');
+                    setJiraSpField(d.config.jira_story_points_field || '');
                     try { 
                         const parsed = JSON.parse(d.config.jira_custom_fields || '[]'); 
                         if (parsed.length > 0 && typeof parsed[0] === 'string') {
@@ -122,6 +124,7 @@ export default function IntegrationsPage() {
                 jira_sync_days: jiraSyncDays,
                 jira_custom_fields: JSON.stringify(jiraCustomFields),
             };
+            if (jiraSpField.trim()) body.jira_story_points_field = jiraSpField.trim();
             // Only send token if it's not the masked placeholder
             if (jiraToken && jiraToken !== '••••••••') body.jira_api_token = jiraToken;
             const res = await fetch('/api/integrations/jira-config', {
@@ -430,6 +433,18 @@ export default function IntegrationsPage() {
                                         <option value="365">Last 365 days</option>
                                     </select>
                                     <p className="text-[10px] mt-1" style={{ color: '#A4A9B6' }}>How far back to pull resolved tickets on each sync</p>
+                                </div>
+
+                                {/* Story Points field override */}
+                                <div>
+                                    <label className="form-label">Story Points Field <span className="font-normal" style={{ color: '#A4A9B6' }}>(optional)</span></label>
+                                    <input
+                                        className="form-input"
+                                        placeholder="customfield_10016"
+                                        value={jiraSpField}
+                                        onChange={(e) => setJiraSpField(e.target.value)}
+                                    />
+                                    <p className="text-[10px] mt-1" style={{ color: '#A4A9B6' }}>Custom field id for story points if your instance differs from the Jira Cloud defaults — find it via Load Fields</p>
                                 </div>
                             </div>
 
