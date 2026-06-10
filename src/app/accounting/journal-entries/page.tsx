@@ -250,6 +250,21 @@ export default function JournalEntriesPage() {
         });
     };
 
+    const downloadIntacct = async (month: number, year: number) => {
+        const res = await fetch(`/api/accounting/intacct-export?month=${month}&year=${year}`);
+        if (!res.ok) {
+            const body = await res.json().catch(() => ({}));
+            alert(body.error || 'Intacct export failed — map the accounts in Admin → Accounting Standard first.');
+            return;
+        }
+        const url = URL.createObjectURL(await res.blob());
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `intacct-gl-${MONTHS[month - 1]}-${year}.csv`;
+        a.click();
+        URL.revokeObjectURL(url);
+    };
+
     const downloadCsv = async (month: number, year: number) => {
         // The adapter only intercepts fetch — a navigation to /api/* 404s on the
         // static host, which is why the old window.location.href button was dead.
@@ -583,6 +598,14 @@ export default function JournalEntriesPage() {
                                         style={{ marginLeft: 4 }}
                                     >
                                         <FileDown className="w-3.5 h-3.5" /> Download CSV
+                                    </button>
+                                    <button
+                                        onClick={() => downloadIntacct(period.month, period.year)}
+                                        className="btn-ghost text-xs"
+                                        style={{ marginLeft: 4 }}
+                                        title="Sage Intacct GL journal CSV (uses the account mapping in Admin → Accounting Standard)"
+                                    >
+                                        <FileDown className="w-3.5 h-3.5" /> Intacct CSV
                                     </button>
                                     <button
                                         onClick={() => toggleChecklist(period)}

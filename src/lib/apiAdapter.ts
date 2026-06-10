@@ -40,6 +40,7 @@ import { slugReport, portfolio, forecast, amortizationSchedule, budgetVsActuals,
 import { getJiraConfig, saveJiraConfig, getJiraLastSync, jiraProxy, jiraSyncFull, jiraPreviewFull, jiraImportFull } from "./api/jira";
 import { githubEvents, githubRepos, addGithubRepo, deleteGithubRepo, patchGithubRepo, githubSyncStatus } from "./api/github";
 import { logicFlow } from "./api/logicFlow";
+import { getIntacctConfig, saveIntacctConfig, intacctExport } from "./api/intacct";
 import { auditExport } from "./api/auditExport";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -696,6 +697,9 @@ const routes: Route[] = [
   { method: "GET", re: /^\/api\/accounting\/export$/, handler: async ({ query }) => accountingExport(query) },
   { method: "GET", re: /^\/api\/accounting\/checklist$/, handler: async ({ query }) => accountingChecklist(query) },
   { method: "POST", re: /^\/api\/accounting\/control$/, handler: async ({ body }) => periodControlAction(body) },
+  { method: "GET", re: /^\/api\/accounting\/intacct-export$/, handler: async ({ query }) => intacctExport(query) },
+  { method: "GET", re: /^\/api\/integrations\/intacct-config$/, handler: async () => getIntacctConfig() },
+  { method: "POST", re: /^\/api\/integrations\/intacct-config$/, handler: async ({ body }) => saveIntacctConfig(body) },
   { method: "GET", re: /^\/api\/accounting\/(?<id>[^/]+)\/entries$/, handler: async ({ params }) => getPeriodEntries(params.id) },
   { method: "GET", re: /^\/api\/accounting\/(?<id>[^/]+)$/, handler: async ({ params }) => getJournalEntry(params.id) },
 
