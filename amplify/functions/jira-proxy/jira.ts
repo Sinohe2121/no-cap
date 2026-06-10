@@ -201,7 +201,10 @@ export async function fetchFields(client: any): Promise<any> {
 }
 
 // ─── sync: pull resolved tickets per project and upsert JiraTicket rows ──────
-export async function syncTickets(client: any): Promise<any> {
+// CHUNKED like preview/import: AppSync hard-caps resolvers at 30s, so one call
+// fetches at most PAGE_BUDGET Jira pages and returns a cursor; the browser
+// adapter (src/lib/api/jira.ts jiraSyncFull) loops until done.
+export async function syncTickets(client: any, params?: { cursor?: { keyIdx?: number; pageToken?: string } }): Promise<any> {
   const cfg = await loadConfig(client);
 
   if (!cfg.jira_host || !cfg.jira_user_email || !cfg.jira_api_token) {
@@ -236,10 +239,13 @@ export async function syncTickets(client: any): Promise<any> {
   const extraFields = parseExtraFields(cfg.jira_custom_fields);
 
   // Lookups for matching assignees → developers and project keys → projects.
+  // The full ticket table is preloaded ONCE — the old per-issue filtered
+  // lookup was a full table scan per issue.
   const developers = await listAll(client.models.Developer);
   const devMap = new Map(developers.filter((d: any) => d.jiraUserId).map((d: any) => [String(d.jiraUserId).toLowerCase(), d.id]));
   const projects = await listAll(client.models.Project);
   const projMap = new Map(projects.map((p: any) => [String(p.epicKey).toUpperCase(), p.id]));
+  const existingByTicketId = new Map<string, any>((await listAll(client.models.JiraTicket)).map((t: any) => [t.ticketId, t]));
 
   let totalSynced = 0;
   let totalSkipped = 0;
@@ -247,18 +253,28 @@ export async function syncTickets(client: any): Promise<any> {
   const syncedByProject: Record<string, number> = {};
   const unmatchedAccountIds = new Set<string>();
 
-  for (const projectKey of projectKeys) {
+  const PAGE_BUDGET = 4;
+  let pagesFetched = 0;
+  let keyIdx = Math.min(Math.max(params?.cursor?.keyIdx ?? 0, 0), projectKeys.length);
+  let resumeToken: string | undefined = params?.cursor?.pageToken || undefined;
+
+  while (keyIdx < projectKeys.length && pagesFetched < PAGE_BUDGET) {
+    const projectKey = projectKeys[keyIdx];
     const projectId = projMap.get(projectKey);
     if (!projectId) {
       console.warn(`No local project found for Jira key: ${projectKey}`);
+      keyIdx++;
+      resumeToken = undefined;
       continue;
     }
 
-    let nextPageToken: string | undefined = undefined;
+    let nextPageToken: string | undefined = resumeToken;
+    resumeToken = undefined;
     let hasMore = true;
-    let projectCount = 0;
+    let projectCount = syncedByProject[projectKey] ?? 0;
 
-    while (hasMore) {
+    while (hasMore && pagesFetched < PAGE_BUDGET) {
+      pagesFetched++;
       const jqlString = `project = "${projectKey}" AND statusCategory = Done AND resolutiondate >= -${syncDays}d ORDER BY resolutiondate DESC`;
       const baseFields = [
         "summary", "issuetype", "assignee",
@@ -286,14 +302,14 @@ export async function syncTickets(client: any): Promise<any> {
       const data = (await res.json()) as any;
       const issues = data.issues || [];
 
-      for (const issue of issues) {
+      await inChunks(issues, 25, async (issue: any) => {
         const issueKey = issue.key;
         const assigneeAccountId = issue.fields.assignee?.accountId?.toLowerCase();
         const devId = assigneeAccountId ? devMap.get(assigneeAccountId) : null;
         if (!devId) {
           if (assigneeAccountId) unmatchedAccountIds.add(assigneeAccountId);
           totalSkipped++;
-          continue;
+          return;
         }
 
         const storyPoints = extractStoryPoints(issue.fields, cfg);
@@ -322,12 +338,8 @@ export async function syncTickets(client: any): Promise<any> {
         }
 
         try {
-          // Upsert by ticketId (no native upsert → list-then-write). Paginated
-          // filtered read: `limit: 1` + filter misses existing rows, which made
-          // every re-sync create duplicate tickets and inflate story points.
-          const existing = (
-            await listAll(client.models.JiraTicket, { filter: { ticketId: { eq: issueKey } } })
-          )[0];
+          // Upsert by ticketId against the preloaded map (no native upsert).
+          const existing = existingByTicketId.get(issueKey);
           if (existing) {
             await client.models.JiraTicket.update({
               id: existing.id,
@@ -342,7 +354,7 @@ export async function syncTickets(client: any): Promise<any> {
               customFields: toAWSJSON(customFieldsObj),
             });
           } else {
-            await client.models.JiraTicket.create({
+            const created: any = await client.models.JiraTicket.create({
               ticketId: issueKey,
               epicKey: projectKey,
               issueType,
@@ -354,6 +366,7 @@ export async function syncTickets(client: any): Promise<any> {
               projectId,
               customFields: toAWSJSON(customFieldsObj),
             });
+            if (created?.data) existingByTicketId.set(issueKey, created.data);
           }
           projectCount++;
           totalSynced++;
@@ -361,13 +374,35 @@ export async function syncTickets(client: any): Promise<any> {
           console.error(`Failed to upsert ticket ${issueKey}:`, err);
           totalErrors++;
         }
-      }
+      });
 
       nextPageToken = data.nextPageToken;
       hasMore = !!nextPageToken;
     }
 
     syncedByProject[projectKey] = projectCount;
+    if (hasMore && nextPageToken) {
+      // Page budget exhausted mid-project — hand the cursor back to the
+      // browser orchestrator.
+      return {
+        done: false,
+        cursor: { keyIdx, pageToken: nextPageToken },
+        synced: totalSynced, skipped: totalSkipped, errors: totalErrors,
+        byProject: syncedByProject,
+        unmatchedAccountIds: unmatchedAccountIds.size > 0 ? Array.from(unmatchedAccountIds) : undefined,
+      };
+    }
+    keyIdx++;
+  }
+
+  if (keyIdx < projectKeys.length) {
+    return {
+      done: false,
+      cursor: { keyIdx },
+      synced: totalSynced, skipped: totalSkipped, errors: totalErrors,
+      byProject: syncedByProject,
+      unmatchedAccountIds: unmatchedAccountIds.size > 0 ? Array.from(unmatchedAccountIds) : undefined,
+    };
   }
 
   await upsertConfig(client, "jira_last_sync", new Date().toISOString());
@@ -375,6 +410,7 @@ export async function syncTickets(client: any): Promise<any> {
   const projectSummary = Object.entries(syncedByProject).map(([k, v]) => `${k}: ${v}`).join(", ");
 
   return {
+    done: true,
     message: `Synced ${totalSynced} ticket${totalSynced !== 1 ? "s" : ""} across ${projectKeys.length} project(s)${
       totalSkipped > 0 ? ` (${totalSkipped} skipped — no matching developer)` : ""
     }${totalErrors > 0 ? ` (${totalErrors} errors)` : ""}`,

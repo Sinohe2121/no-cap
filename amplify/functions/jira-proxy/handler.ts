@@ -31,7 +31,8 @@ export const handler: Schema["jiraProxy"]["functionHandler"] = async (event) => 
         result = await fetchFields(client);
         break;
       case "sync":
-        result = await syncTickets(client);
+        // payload carries the chunk cursor ({ cursor: { keyIdx, pageToken } }).
+        result = await syncTickets(client, payload);
         break;
       case "sync-users":
         result = await syncUsers(client);

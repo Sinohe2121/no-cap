@@ -7,11 +7,22 @@
  */
 import { client, listAll, findGlobalConfig } from "./_shared";
 
+// Short-lived cache: pagination is client-side over the full table, so every
+// page click used to re-download the entire GitHubEvent history.
+let eventsCache: { at: number; rows: any[] } | null = null;
+const EVENTS_CACHE_MS = 30_000;
+async function allGitHubEvents(): Promise<any[]> {
+  if (eventsCache && Date.now() - eventsCache.at < EVENTS_CACHE_MS) return eventsCache.rows;
+  const rows = await listAll(client.models.GitHubEvent);
+  eventsCache = { at: Date.now(), rows };
+  return rows;
+}
+
 export async function githubEvents(query: URLSearchParams): Promise<any> {
   const classification = query.get("classification");
   const page = parseInt(query.get("page") || "1", 10);
   const perPage = 50;
-  const all = await listAll(client.models.GitHubEvent);
+  const all = await allGitHubEvents();
   const filtered = classification && classification !== "ALL" ? all.filter((e) => e.classification === classification) : all;
   filtered.sort((a, b) => new Date(b.createdAt ?? 0).getTime() - new Date(a.createdAt ?? 0).getTime());
   const events = filtered.slice((page - 1) * perPage, page * perPage);

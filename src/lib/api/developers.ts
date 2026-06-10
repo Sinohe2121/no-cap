@@ -5,7 +5,7 @@
  * client-side. All authenticated users are treated as ADMIN (per the auth
  * shim), so compensation fields are always included.
  */
-import { client, listAll, configValue } from "./_shared";
+import { client, listAll, loadEngineConfig } from "./_shared";
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -49,7 +49,8 @@ export async function listDevelopers(query: URLSearchParams): Promise<any> {
     if (start > end) throw new Error("start must be before end");
   }
 
-  const { developers, ticketsByDev, entriesByDev } = await loadJoined();
+  const [{ developers, ticketsByDev, entriesByDev }, ec] = await Promise.all([loadJoined(), loadEngineConfig()]);
+  const globalFringeRate = ec.fringeRate;
   const sorted = [...developers].sort((a, b) => String(a.name).localeCompare(String(b.name)));
 
   return sorted.map((dev) => {
@@ -73,7 +74,7 @@ export async function listDevelopers(query: URLSearchParams): Promise<any> {
             .slice(0, 1);
 
     const totalSalary = effective.reduce((s, pe) => s + pe.grossSalary, 0);
-    const totalFringe = effective.reduce((s, pe) => s + pe.grossSalary * (pe.payrollImport?.fringeBenefitRate ?? 0), 0);
+    const totalFringe = effective.reduce((s, pe) => s + pe.grossSalary * (pe.payrollImport?.fringeBenefitRate ?? globalFringeRate), 0);
     const totalSbc = effective.reduce((s, pe) => s + (pe.sbcAmount || 0), 0);
     const totalLoadedCost = totalSalary + totalFringe + totalSbc;
     const periodCount = relevant.length > 0 ? new Set(relevant.map((pe) => pe.payrollImportId)).size : 1;
@@ -107,29 +108,27 @@ export async function listDevelopers(query: URLSearchParams): Promise<any> {
 }
 
 export async function getDeveloper(id: string): Promise<any> {
-  const [dev, tickets, projects, entries, imports, bugRaw, otherRaw] = await Promise.all([
+  const [dev, tickets, projects, entries, imports, ec] = await Promise.all([
     client.models.Developer.get({ id }).then((r: any) => r.data),
     listAll(client.models.JiraTicket, { filter: { assigneeId: { eq: id } } }),
     listAll(client.models.Project),
     listAll(client.models.PayrollEntry, { filter: { developerId: { eq: id } } }),
     listAll(client.models.PayrollImport),
-    configValue("BUG_SP_FALLBACK"),
-    configValue("OTHER_SP_FALLBACK"),
+    loadEngineConfig(),
   ]);
   if (!dev) throw Object.assign(new Error("Developer not found"), { status: 404 });
 
   const projectById = new Map<string, any>(projects.map((p) => [p.id, p]));
   const importById = new Map<string, any>(imports.map((i) => [i.id, i]));
-  const bugSpFallback = parseFloat(bugRaw ?? "1") || 1;
-  const otherSpFallback = parseFloat(otherRaw ?? "1") || 1;
-  const appliedSP = (t: any) => (t.storyPoints > 0 ? t.storyPoints : t.issueType === "BUG" ? bugSpFallback : otherSpFallback);
+  const globalFringeRate = ec.fringeRate;
+  const appliedSP = (t: any) => (t.storyPoints > 0 ? t.storyPoints : (t.issueType || "").toUpperCase() === "BUG" ? ec.bugSpFallback : ec.otherSpFallback);
 
   const devTickets = tickets
     .map((t) => ({ ...t, project: t.projectId ? projectById.get(t.projectId) ?? null : null }))
     .sort((a, b) => new Date(b.resolutionDate ?? 0).getTime() - new Date(a.resolutionDate ?? 0).getTime());
 
   const totalSalary = entries.reduce((s, pe) => s + pe.grossSalary, 0);
-  const totalFringe = entries.reduce((s, pe) => s + pe.grossSalary * (importById.get(pe.payrollImportId)?.fringeBenefitRate ?? 0), 0);
+  const totalFringe = entries.reduce((s, pe) => s + pe.grossSalary * (importById.get(pe.payrollImportId)?.fringeBenefitRate ?? globalFringeRate), 0);
   const totalSbc = entries.reduce((s, pe) => s + (pe.sbcAmount || 0), 0);
   const loadedCost = totalSalary + totalFringe + totalSbc;
 

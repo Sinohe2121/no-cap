@@ -2,7 +2,7 @@
 /**
  * /api/payroll-register[/...] — ported from src/app/api/payroll-register/*.
  */
-import { client, listAll } from "./_shared";
+import { client, listAll, loadEngineConfig } from "./_shared";
 
 export async function payrollPeriods(): Promise<any> {
   const imports = await listAll(client.models.PayrollImport);
@@ -30,11 +30,13 @@ export async function payrollPeriod(id: string): Promise<any> {
 }
 
 export async function payrollRegister(): Promise<any> {
-  const [developers, imports, entries] = await Promise.all([
+  const [developers, imports, entries, ec] = await Promise.all([
     listAll(client.models.Developer, { filter: { isActive: { eq: true } } }),
     listAll(client.models.PayrollImport),
     listAll(client.models.PayrollEntry),
+    loadEngineConfig(),
   ]);
+  const globalFringeRate = ec.fringeRate;
   const devs = [...developers]
     .sort((a, b) => String(a.name).localeCompare(String(b.name)))
     .map((d) => ({ id: d.id, name: d.name, email: d.email, role: d.role }));
@@ -51,7 +53,10 @@ export async function payrollRegister(): Promise<any> {
   for (const dev of devs) costMap[dev.id] = {};
   const importTotals: Record<string, number> = {};
   for (const imp of importsSorted) {
-    const rate = imp.fringeBenefitRate ?? 0;
+    // Missing import-level fringe falls back to the configured global rate —
+    // ?? 0 made the same import render different loaded costs than every
+    // other payroll view.
+    const rate = imp.fringeBenefitRate ?? globalFringeRate;
     let total = 0;
     for (const e of entriesByImport.get(imp.id) ?? []) {
       const cost = e.grossSalary + e.grossSalary * rate + (e.sbcAmount || 0);
