@@ -10,6 +10,7 @@ Amplify.configure(resourceConfig, libraryOptions);
 const client = generateClient<Schema>();
 
 import { callLlm } from "../shared/llm";
+import { listAll } from "../shared/dynamo";
 import {
   PROVIDER_DEFAULTS,
   buildPrompt,
@@ -17,17 +18,6 @@ import {
   sanitizeContent,
   type MemoData,
 } from "./prompt";
-
-async function listAll(model: any, options: Record<string, any> = {}): Promise<any[]> {
-  const out: any[] = [];
-  let nextToken: string | null | undefined = undefined;
-  do {
-    const res: any = await model.list({ ...options, nextToken, limit: 1000 });
-    if (res?.data) out.push(...res.data);
-    nextToken = res?.nextToken;
-  } while (nextToken);
-  return out;
-}
 
 export const handler: Schema["generatePolicyMemo"]["functionHandler"] = async (event) => {
   const { memoType, year, month, title, category } = event.arguments;
@@ -41,12 +31,15 @@ export const handler: Schema["generatePolicyMemo"]["functionHandler"] = async (e
   const model = cfg.model || PROVIDER_DEFAULTS[provider] || "gpt-4o";
 
   // ── Gather period data (ports the Prisma includes via fetch + in-memory join)
-  const allProjects = await listAll(client.models.Project);
-  const allTickets = await listAll(client.models.JiraTicket);
-  const allEntries = await listAll(client.models.PayrollEntry);
-  const developers = await listAll(client.models.Developer, { filter: { isActive: { eq: true } } });
-  const allImports = await listAll(client.models.PayrollImport);
-  const allAmort = await listAll(client.models.AmortizationOverride);
+  // One parallel batch — these were six sequential full-table reads.
+  const [allProjects, allTickets, allEntries, developers, allImports, allAmort] = await Promise.all([
+    listAll(client.models.Project),
+    listAll(client.models.JiraTicket),
+    listAll(client.models.PayrollEntry),
+    listAll(client.models.Developer, { filter: { isActive: { eq: true } } }),
+    listAll(client.models.PayrollImport),
+    listAll(client.models.AmortizationOverride),
+  ]);
 
   const projName = new Map<string, string>(allProjects.map((p) => [p.id, p.name]));
   const allocByProject = new Map<string, number>();

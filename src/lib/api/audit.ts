@@ -4,7 +4,7 @@
  * (audit/export — 730-line multi-sheet export — and the AI audit endpoints
  * commentary/asu-report are separate follow-ups.)
  */
-import { client, listAll, configValue } from "./_shared";
+import { client, listAll, configValue, journalEntriesForPeriod, auditTrailsForJournalEntries } from "./_shared";
 
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const fmt = (n: number) => new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }).format(n);
@@ -120,23 +120,24 @@ export async function auditPack(query: URLSearchParams): Promise<any> {
   const month = parseInt(query.get("month") || "0", 10);
   const year = parseInt(query.get("year") || "0", 10);
   if (!month || !year) throw new Error("month and year query params required");
-  const [periods, journals, projects, audits, tickets, rulesRaw] = await Promise.all([
+  const [periods, projects, tickets, rulesRaw] = await Promise.all([
     listAll(client.models.AccountingPeriod),
-    listAll(client.models.JournalEntry),
     listAll(client.models.Project),
-    listAll(client.models.AuditTrail),
     listAll(client.models.JiraTicket),
     configValue("classification_rules"),
   ]);
   const period = periods.find((p) => p.month === month && p.year === year);
   if (!period) throw Object.assign(new Error("Period not found"), { status: 404 });
+  // Only this period's entries + their trails — not the whole ledger.
+  const journals = await journalEntriesForPeriod(period.id);
+  const audits = await auditTrailsForJournalEntries(journals.map((j) => j.id));
   const rules = rulesRaw ? (() => { try { return JSON.parse(rulesRaw); } catch { return []; } })() : [];
   const projById = new Map(projects.map((p) => [p.id, p]));
   const ticketById = new Map(tickets.map((t) => [t.id, t]));
   const auditsByJE = new Map<string, any[]>();
   for (const a of audits) { const arr = auditsByJE.get(a.journalEntryId) ?? []; arr.push(a); auditsByJE.set(a.journalEntryId, arr); }
 
-  const periodJEs = journals.filter((j) => j.periodId === period.id).sort((a, b) => new Date(a.createdAt ?? 0).getTime() - new Date(b.createdAt ?? 0).getTime());
+  const periodJEs = [...journals].sort((a, b) => new Date(a.createdAt ?? 0).getTime() - new Date(b.createdAt ?? 0).getTime());
   const entries = periodJEs.map((entry) => {
     const project = entry.projectId ? projById.get(entry.projectId) : null;
     const trails = (auditsByJE.get(entry.id) ?? []).sort((a, b) => (b.allocatedAmount ?? 0) - (a.allocatedAmount ?? 0));
@@ -191,28 +192,33 @@ export async function auditCommentary(query: URLSearchParams): Promise<any> {
   const month = parseInt(query.get("month") || "0", 10);
   const year = parseInt(query.get("year") || "0", 10);
   if (!month || !year) throw new Error("month and year query params required");
-  const [periods, journals, projects, audits, tickets] = await Promise.all([
-    listAll(client.models.AccountingPeriod), listAll(client.models.JournalEntry), listAll(client.models.Project),
-    listAll(client.models.AuditTrail), listAll(client.models.JiraTicket),
+  const [periods, projects, tickets] = await Promise.all([
+    listAll(client.models.AccountingPeriod), listAll(client.models.Project), listAll(client.models.JiraTicket),
   ]);
   const period = periods.find((p) => p.month === month && p.year === year);
   if (!period) throw Object.assign(new Error("Period not found"), { status: 404 });
+  const priorMonth = month === 1 ? 12 : month - 1;
+  const priorYear = month === 1 ? year - 1 : year;
+  const priorPeriod = periods.find((p) => p.month === priorMonth && p.year === priorYear);
+  // Only this period's entries (plus the prior period's, for the deltas).
+  const [currentJEs, priorJEs] = await Promise.all([
+    journalEntriesForPeriod(period.id),
+    priorPeriod ? journalEntriesForPeriod(priorPeriod.id) : Promise.resolve([]),
+  ]);
+  const audits = await auditTrailsForJournalEntries(currentJEs.map((j) => j.id));
   const projById = new Map(projects.map((p) => [p.id, p]));
   const ticketById = new Map(tickets.map((t) => [t.id, t]));
   const auditsByJE = new Map<string, any[]>();
   for (const a of audits) { const arr = auditsByJE.get(a.journalEntryId) ?? []; arr.push(a); auditsByJE.set(a.journalEntryId, arr); }
 
-  const priorMonth = month === 1 ? 12 : month - 1;
-  const priorYear = month === 1 ? year - 1 : year;
-  const priorPeriod = periods.find((p) => p.month === priorMonth && p.year === priorYear);
   const priorByProject: Record<string, Record<string, number>> = {};
-  if (priorPeriod) for (const e of journals.filter((j) => j.periodId === priorPeriod.id)) {
+  for (const e of priorJEs) {
     if (!e.projectId) continue;
     priorByProject[e.projectId] ??= {};
     priorByProject[e.projectId][e.entryType] = (priorByProject[e.projectId][e.entryType] || 0) + e.amount;
   }
 
-  const commentary = journals.filter((e) => e.periodId === period.id && e.projectId && projById.get(e.projectId)).map((entry) => {
+  const commentary = currentJEs.filter((e) => e.projectId && projById.get(e.projectId)).map((entry) => {
     const project = projById.get(entry.projectId);
     const trails = auditsByJE.get(entry.id) ?? [];
     const devNames = new Set(trails.map((t) => t.developerName));
