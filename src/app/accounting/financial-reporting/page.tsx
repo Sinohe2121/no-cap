@@ -346,8 +346,8 @@ export default function FinancialReportingPage() {
                                         />
                                         <Tooltip
                                             contentStyle={{ background: '#fff', border: '1px solid #E2E4E9', borderRadius: 10, padding: 12, boxShadow: '0 4px 16px rgba(0,0,0,0.06)' }}
-                                            formatter={(value: number | undefined, name: string | undefined) => {
-                                                const v = value ?? 0;
+                                            formatter={(value, name) => {
+                                                const v = Number(value ?? 0);
                                                 return [formatCurrency(v), name ?? ''];
                                             }}
                                             labelStyle={{ fontWeight: 700, color: '#3F4450', fontSize: 12 }}

@@ -446,8 +446,8 @@ export default function ProjectsDashboardPage() {
                                 />
                                 <Tooltip
                                     contentStyle={TOOLTIP_STYLE}
-                                    formatter={(value: number | undefined, name: string | undefined) => {
-                                        const v = value ?? 0;
+                                    formatter={(value, name) => {
+                                        const v = Number(value ?? 0);
                                         if (name === 'Cost / SP') return [`$${v.toLocaleString()}`, name];
                                         return [v, name ?? ''];
                                     }}
@@ -552,8 +552,8 @@ export default function ProjectsDashboardPage() {
                                 />
                                 <Tooltip
                                     contentStyle={TOOLTIP_STYLE}
-                                    formatter={(value: number | undefined, name: string | undefined) => {
-                                        const v = value ?? 0;
+                                    formatter={(value, name) => {
+                                        const v = Number(value ?? 0);
                                         if (name === 'Cumulative %') return [`${v}%`, name];
                                         return [v, name ?? 'Tickets'];
                                     }}

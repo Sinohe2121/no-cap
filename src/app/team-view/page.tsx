@@ -165,7 +165,7 @@ export default function TeamViewPage() {
                             <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="#EEF0F4" />
                             <XAxis type="number" tick={{ fontSize: 10, fill: '#A4A9B6', fontWeight: 600 }} tickFormatter={(v: number) => fmtShort(v)} axisLine={false} tickLine={false} />
                             <YAxis type="category" dataKey="name" tick={{ fontSize: 11, fill: '#3F4450', fontWeight: 600 }} axisLine={false} tickLine={false} width={200} />
-                            <Tooltip contentStyle={TOOLTIP_STYLE} formatter={(v: number | undefined) => [fmt(v ?? 0), 'Cost']} cursor={{ fill: 'rgba(238, 240, 244, 0.4)' }} />
+                            <Tooltip contentStyle={TOOLTIP_STYLE} formatter={(v) => [fmt(Number(v ?? 0)), 'Cost']} cursor={{ fill: 'rgba(238, 240, 244, 0.4)' }} />
                             <Bar dataKey="cost" radius={[0, 6, 6, 0]} barSize={28}>
                                 {costChart.map((_, i) => (
                                     <Cell key={i} fill={`hsl(${245 - i * 20}, 55%, ${48 + i * 4}%)`} />

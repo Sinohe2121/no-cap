@@ -380,7 +380,7 @@ function AmortScheduleTab() {
                                 <BarChart data={chartData} barSize={32}>
                                     <XAxis dataKey="year" tick={{ fontSize: 11, fill: '#A4A9B6' }} axisLine={false} tickLine={false} />
                                     <YAxis tickFormatter={(v) => `$${(v / 1000).toLocaleString()}k`} tick={{ fontSize: 11, fill: '#A4A9B6' }} axisLine={false} tickLine={false} />
-                                    <Tooltip formatter={(v: number | undefined) => v !== undefined ? fmt(v) : '—'} cursor={{ fill: 'rgba(65,65,162,0.05)' }} />
+                                    <Tooltip formatter={(v) => v != null ? fmt(Number(v)) : '—'} cursor={{ fill: 'rgba(65,65,162,0.05)' }} />
                                     <Bar dataKey="amount" radius={[4, 4, 0, 0]}>
                                         {chartData.map((_, i) => <Cell key={i} fill="#4141A2" fillOpacity={0.8} />)}
                                     </Bar>
@@ -498,7 +498,7 @@ function ForecastTab({ apiParams }: { apiParams: string }) {
                     <BarChart data={chartData} barSize={24} barGap={2}>
                         <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#A4A9B6' }} axisLine={false} tickLine={false} />
                         <YAxis tickFormatter={(v) => `$${(v / 1000).toLocaleString()}k`} tick={{ fontSize: 11, fill: '#A4A9B6' }} axisLine={false} tickLine={false} />
-                        <Tooltip formatter={(v: number | undefined) => v !== undefined ? fmt(v) : '—'} cursor={{ fill: 'rgba(65,65,162,0.04)' }} />
+                        <Tooltip formatter={(v) => v != null ? fmt(Number(v)) : '—'} cursor={{ fill: 'rgba(65,65,162,0.04)' }} />
                         <Bar dataKey="cap" name="Capitalized" stackId="a" radius={[0, 0, 0, 0]}>
                             {chartData.map((row, i) => (
                                 <Cell key={i} fill={CHART_SEMANTIC.capitalized} fillOpacity={row.type === 'forecast' ? 0.4 : 0.85} />
@@ -533,7 +533,7 @@ function ForecastTab({ apiParams }: { apiParams: string }) {
                             <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#A4A9B6' }} axisLine={false} tickLine={false} />
                             <YAxis yAxisId="charge" tickFormatter={(v) => `$${(v / 1000).toLocaleString()}k`} tick={{ fontSize: 11, fill: '#A4A9B6' }} axisLine={false} tickLine={false} />
                             <YAxis yAxisId="nbv" orientation="right" tickFormatter={(v) => `$${(v / 1000).toLocaleString()}k`} tick={{ fontSize: 11, fill: '#21944E' }} axisLine={false} tickLine={false} />
-                            <Tooltip formatter={(v: number | undefined) => v !== undefined ? fmt(v) : '—'} cursor={{ fill: 'rgba(65,65,162,0.04)' }} />
+                            <Tooltip formatter={(v) => v != null ? fmt(Number(v)) : '—'} cursor={{ fill: 'rgba(65,65,162,0.04)' }} />
                             <Bar yAxisId="charge" dataKey="booked" name="Booked" stackId="a" fill="#4141A2" fillOpacity={0.85} />
                             <Bar yAxisId="charge" dataKey="legacy" name="Legacy" stackId="a" fill="#8B8BD6" fillOpacity={0.85} />
                             <Bar yAxisId="charge" dataKey="wip" name="WIP (projected)" stackId="a" fill="#D3A236" fillOpacity={0.6} radius={[4, 4, 0, 0]} />
@@ -554,7 +554,7 @@ function ForecastTab({ apiParams }: { apiParams: string }) {
                         <LineChart data={amort.trend}>
                             <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#A4A9B6' }} axisLine={false} tickLine={false} />
                             <YAxis domain={[0, 1]} tickFormatter={(v) => `${Math.round(v * 100)}%`} tick={{ fontSize: 11, fill: '#A4A9B6' }} axisLine={false} tickLine={false} />
-                            <Tooltip formatter={(v: number | undefined) => v !== undefined ? `${(v * 100).toFixed(1)}%` : '—'} />
+                            <Tooltip formatter={(v) => v != null ? `${(Number(v) * 100).toFixed(1)}%` : '—'} />
                             <Line type="monotone" dataKey="capRate" name="Cap Rate" stroke="#4141A2" strokeWidth={2} dot={{ r: 3 }} />
                         </LineChart>
                     </ResponsiveContainer>
