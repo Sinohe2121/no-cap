@@ -1,8 +1,8 @@
 'use client';
 
 import Link from 'next/link';
-import { 
-    BookOpen, Settings, ImageIcon, 
+import {
+    Settings, ImageIcon,
     Users, RefreshCw, ShieldAlert, Shield, ArrowRight, Bot
 } from 'lucide-react';
 
@@ -14,14 +14,6 @@ const ADMIN_CARDS = [
         icon: Bot,
         color: '#7B61FF',
         bg: '#F3F0FF'
-    },
-    {
-        title: 'Accounting Settings',
-        desc: 'Controls whether the engine acts via ASC 350-40 GAAP constraints, ASU 2025-06, or IFRS. Includes fiscal year boundaries and logic matrix variables.',
-        href: '/admin/accounting-standard',
-        icon: BookOpen,
-        color: '#21944E',
-        bg: '#EBF5EF'
     },
     {
         title: 'System Branding',
