@@ -25,3 +25,6 @@ declare module "$amplify/env/flux-analysis" {
 declare module "$amplify/env/github-sync" {
   export const env: any;
 }
+declare module "$amplify/env/dashboard-summary" {
+  export const env: any;
+}
