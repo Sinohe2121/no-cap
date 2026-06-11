@@ -5,7 +5,7 @@ import Link from 'next/link';
 import {
     Calculator, BarChart2, RefreshCw,
     GitCompareArrows, Package, FileText, FlaskConical,
-    Loader2, ShieldCheck,
+    Loader2, ShieldCheck, BookOpen,
 } from 'lucide-react';
 import { usePeriod } from '@/context/PeriodContext';
 
@@ -71,6 +71,13 @@ const TOOLS = [
         iconBg: '#F0EAF8', iconColor: '#4141A2', accentColor: '#4141A2',
         title: 'Auditor Portal',
         description: 'Read-only tie-outs, drill-downs, and control evidence — exportable as a self-contained package',
+    },
+    {
+        href: '/admin/accounting-standard',
+        icon: BookOpen,
+        iconBg: '#EBF5EF', iconColor: '#21944E', accentColor: '#21944E',
+        title: 'Accounting Settings',
+        description: 'Controls whether the engine acts via ASC 350-40 GAAP constraints, ASU 2025-06, or IFRS. Includes fiscal year boundaries and logic matrix variables.',
     },
 ];
 
