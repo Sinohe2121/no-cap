@@ -17,6 +17,20 @@ export async function listAll(model: any, options: Record<string, any> = {}): Pr
   return out;
 }
 
+/** Paginate a filtered list until the first match (early exit — cheaper than
+ *  listAll when one row is wanted). `limit: 1` + filter is broken on DynamoDB
+ *  (limit caps rows scanned BEFORE the filter), which made these lookups miss
+ *  existing rows. */
+export async function findFirst(model: any, filter: Record<string, unknown>): Promise<any | null> {
+  let nextToken: string | null | undefined = undefined;
+  do {
+    const res: any = await model.list({ filter, nextToken, limit: 1000 });
+    if (res?.data?.length) return res.data[0];
+    nextToken = res?.nextToken;
+  } while (nextToken);
+  return null;
+}
+
 /** Run fn over items in parallel chunks of `size`. Sequential per-row writes
  *  for 1000+-row sets blow AppSync's hard 30s resolver cap. */
 export async function inChunks<T>(items: T[], size: number, fn: (item: T) => Promise<void>): Promise<void> {

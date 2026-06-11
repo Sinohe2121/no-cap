@@ -6,6 +6,7 @@
  * the GlobalConfig model and are read at runtime.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { listAll, inChunks } from "../shared/dynamo";
 
 // Config keys stored in GlobalConfig (mirrors the source route's JIRA_KEYS).
 const SAFE_LABEL: Record<string, string> = {
@@ -29,18 +30,6 @@ export function normalizeIssueType(jiraType: string): string {
   if (t === "EPIC") return "EPIC";
   if (t === "SUBTASK" || t === "SUB-TASK") return "SUBTASK";
   return "TASK";
-}
-
-/** Paginate an Amplify model .list() to completion. */
-async function listAll(model: any, options: Record<string, any> = {}): Promise<any[]> {
-  const out: any[] = [];
-  let nextToken: string | null | undefined = undefined;
-  do {
-    const res: any = await model.list({ ...options, nextToken, limit: 1000 });
-    if (res?.data) out.push(...res.data);
-    nextToken = res?.nextToken;
-  } while (nextToken);
-  return out;
 }
 
 /** Read the (small) GlobalConfig table into a key→value map, overlaying the
@@ -541,12 +530,6 @@ const computeLoadedCost = (salary: number, fringeRate: number, sbc: number): num
   salary + salary * fringeRate + sbc;
 
 /** Run fn over items in parallel chunks of `size` (bounded concurrency). */
-async function inChunks<T>(items: T[], size: number, fn: (item: T) => Promise<void>): Promise<void> {
-  for (let i = 0; i < items.length; i += size) {
-    await Promise.all(items.slice(i, i + size).map(fn));
-  }
-}
-
 /**
  * Serialize a value for writing into an a.json() model field. AWSJSON over
  * GraphQL variables must be a JSON *string* — passing a raw object fails with

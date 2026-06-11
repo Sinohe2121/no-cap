@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { listAll } from "../shared/dynamo";
 /** GitHub PR sync — ported from src/app/api/integrations/github/sync POST. */
 const GITHUB_API_VERSION = "2022-11-28";
 const PER_PAGE = 100;
@@ -17,17 +18,6 @@ export function classifyPr(merged: boolean, project: { isCapitalizable?: boolean
   if (!merged) return "EXPENSE";
   if (!project) return "UNCLASSIFIED";
   return project.isCapitalizable ? "CAPITALIZE" : "EXPENSE";
-}
-
-async function listAll(model: any, options: Record<string, any> = {}): Promise<any[]> {
-  const out: any[] = [];
-  let nextToken: string | null | undefined = undefined;
-  do {
-    const res: any = await model.list({ ...options, nextToken, limit: 1000 });
-    if (res?.data) out.push(...res.data);
-    nextToken = res?.nextToken;
-  } while (nextToken);
-  return out;
 }
 
 async function fetchAllClosedPRs(owner: string, name: string, token: string, since: string | null): Promise<GitHubPR[]> {

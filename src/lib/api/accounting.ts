@@ -4,7 +4,7 @@
  * (The 723-line period-close POST that generates journal entries is a separate
  * follow-up; this covers the read paths the Accounting pages use.)
  */
-import { client, listAll, calculateAmortization, isTicketActiveInPeriod } from "./_shared";
+import { client, listAll, calculateAmortization, isTicketActiveInPeriod, journalEntriesForPeriod } from "./_shared";
 import { ENTRY_TYPES } from "@/lib/constants";
 
 // GET /api/accounting — accounting-period list with per-period JE summary.
@@ -235,7 +235,7 @@ export async function getJournalEntry(id: string): Promise<any> {
 
 export async function getPeriodEntries(periodId: string): Promise<any> {
   const [entries, projects] = await Promise.all([
-    listAll(client.models.JournalEntry, { filter: { periodId: { eq: periodId } } }),
+    journalEntriesForPeriod(periodId),
     listAll(client.models.Project),
   ]);
   const projById = new Map(projects.map((p) => [p.id, p]));
