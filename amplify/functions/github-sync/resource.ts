@@ -9,6 +9,6 @@ import { defineFunction, secret } from "@aws-amplify/backend";
 export const githubSync = defineFunction({
   name: "github-sync",
   timeoutSeconds: 120,
-  memoryMB: 512,
+  memoryMB: 1024,
   environment: { GITHUB_TOKEN: secret("GITHUB_TOKEN") },
 });

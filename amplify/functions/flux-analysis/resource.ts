@@ -9,7 +9,7 @@ import { defineFunction, secret } from "@aws-amplify/backend";
 export const fluxAnalysis = defineFunction({
   name: "flux-analysis",
   timeoutSeconds: 120,
-  memoryMB: 512,
+  memoryMB: 1024,
   environment: {
     OPENAI_API_KEY: secret("OPENAI_API_KEY"),
     ANTHROPIC_API_KEY: secret("ANTHROPIC_API_KEY"),
