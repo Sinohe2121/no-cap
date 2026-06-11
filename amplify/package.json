@@ -2,11 +2,11 @@
   "name": "amplify-backend",
   "version": "1.0.0",
   "dependencies": {
-    "@aws-amplify/backend": "1.21.0",
-    "@aws-amplify/backend-cli": "1.8.2",
-    "aws-amplify": "6.16.3",
-    "@anthropic-ai/sdk": "0.82.0",
-    "openai": "6.32.0",
+    "@aws-amplify/backend": "1.23.0",
+    "@aws-amplify/backend-cli": "1.8.3",
+    "aws-amplify": "6.17.0",
+    "@anthropic-ai/sdk": "0.103.0",
+    "openai": "6.42.0",
     "@google/generative-ai": "0.24.1",
     "pdf-parse": "2.4.5",
     "mammoth": "1.12.0"
