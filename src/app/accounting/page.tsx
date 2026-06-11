@@ -73,7 +73,7 @@ const TOOLS = [
         description: 'Read-only tie-outs, drill-downs, and control evidence — exportable as a self-contained package',
     },
     {
-        href: '/admin/accounting-standard',
+        href: '/accounting/settings',
         icon: BookOpen,
         iconBg: '#EBF5EF', iconColor: '#21944E', accentColor: '#21944E',
         title: 'Accounting Settings',

@@ -659,7 +659,7 @@ function FixAnomalyModal({ anomaly, onClose, onFixed }: { anomaly: Anomaly; onCl
                                     </Link>
                                 )}
                                 {anomaly.type === 'DEV_EXPENSE_ONLY' && (
-                                    <Link href="/admin/accounting-standard" className="btn-ghost text-xs" onClick={onClose}>
+                                    <Link href="/accounting/settings" className="btn-ghost text-xs" onClick={onClose}>
                                         Classification rules <ExternalLink className="w-3 h-3" />
                                     </Link>
                                 )}

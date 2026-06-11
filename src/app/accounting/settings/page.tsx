@@ -194,8 +194,8 @@ export default function AccountingStandardPage() {
         <>
         <div className="pb-12">
             <div className="mb-6">
-                <Link href="/admin" className="text-sm font-semibold flex items-center gap-2 mb-4 hover:underline" style={{ color: '#4141A2', width: 'max-content' }}>
-                    <ArrowLeft className="w-4 h-4" /> Back to Admin Portal
+                <Link href="/accounting" className="text-sm font-semibold flex items-center gap-2 mb-4 hover:underline" style={{ color: '#4141A2', width: 'max-content' }}>
+                    <ArrowLeft className="w-4 h-4" /> Back to Accounting
                 </Link>
                 <h1 className="section-header">Accounting Standard</h1>
                 <p className="section-subtext">Controls how the capitalization rule engine classifies tickets globally.</p>
