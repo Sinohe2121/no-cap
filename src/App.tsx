@@ -1,6 +1,7 @@
-import { lazy, Suspense } from "react";
-import { BrowserRouter, Routes, Route, Navigate } from "react-router-dom";
+import { lazy, Suspense, type ReactNode } from "react";
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
 import AppLayout from "@/AppLayout";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import "@/app/globals.css";
 
 // All 42 pages, lazy-loaded. Paths mirror the old Next.js file-routing 1:1;
@@ -57,73 +58,83 @@ const AuditPackage = lazy(() => import("@/app/audit-package/page"));
 const AuditorPortal = lazy(() => import("@/app/auditor-portal/page"));
 const AuditPackageLogicFlow = lazy(() => import("@/app/audit-package/logic-flow/page"));
 
+// Catches render errors (notably lazy chunks that 404 after a deploy — the
+// ErrorBoundary reloads once to pick up the new asset hashes) and clears the
+// error state on navigation so one bad page doesn't wedge the whole app.
+function RouteErrorBoundary({ children }: { children: ReactNode }) {
+  const location = useLocation();
+  return <ErrorBoundary resetKey={location.pathname}>{children}</ErrorBoundary>;
+}
+
 export default function App() {
   return (
     <BrowserRouter>
-      <Suspense fallback={<div style={{ padding: "2rem" }}>Loading…</div>}>
-        <Routes>
-          {/* Login sits outside the app shell (normally unreachable — the
-              AuthGate redirects to Okta before this renders). */}
-          <Route path="/login" element={<Login />} />
+      <RouteErrorBoundary>
+        <Suspense fallback={<div style={{ padding: "2rem" }}>Loading…</div>}>
+          <Routes>
+            {/* Login sits outside the app shell (normally unreachable — the
+                AuthGate redirects to Okta before this renders). */}
+            <Route path="/login" element={<Login />} />
 
-          <Route element={<AppLayout />}>
-            <Route path="/" element={<Navigate to="/dashboard" replace />} />
-            <Route path="/dashboard" element={<Dashboard />} />
+            <Route element={<AppLayout />}>
+              <Route path="/" element={<Navigate to="/dashboard" replace />} />
+              <Route path="/dashboard" element={<Dashboard />} />
 
-            <Route path="/accounting" element={<Accounting />} />
-            <Route path="/accounting/journal-entries" element={<AccountingJournal />} />
-            {/* Classification rules moved into the Admin Portal's accounting settings */}
-            <Route path="/accounting/classification-rules" element={<Navigate to="/admin/accounting-standard" replace />} />
-            <Route path="/accounting/roll-forward" element={<AccountingRollForward />} />
-            <Route path="/accounting/financial-reporting" element={<AccountingFinancialReporting />} />
+              <Route path="/accounting" element={<Accounting />} />
+              <Route path="/accounting/journal-entries" element={<AccountingJournal />} />
+              {/* Classification rules moved into the Admin Portal's accounting settings */}
+              <Route path="/accounting/classification-rules" element={<Navigate to="/admin/accounting-standard" replace />} />
+              <Route path="/accounting/roll-forward" element={<AccountingRollForward />} />
+              <Route path="/accounting/financial-reporting" element={<AccountingFinancialReporting />} />
 
-            <Route path="/rd-credit" element={<RdCredit />} />
-            <Route path="/engineering-health" element={<EngineeringHealth />} />
-            <Route path="/integrations" element={<Integrations />} />
-            <Route path="/soc2" element={<Soc2 />} />
-            <Route path="/audit" element={<Audit />} />
-            <Route path="/team-view" element={<TeamView />} />
+              <Route path="/rd-credit" element={<RdCredit />} />
+              <Route path="/engineering-health" element={<EngineeringHealth />} />
+              <Route path="/integrations" element={<Integrations />} />
+              <Route path="/soc2" element={<Soc2 />} />
+              <Route path="/audit" element={<Audit />} />
+              <Route path="/team-view" element={<TeamView />} />
 
-            <Route path="/tickets" element={<Tickets />} />
-            <Route path="/tickets/:id" element={<TicketDetail />} />
+              <Route path="/tickets" element={<Tickets />} />
+              <Route path="/tickets/:id" element={<TicketDetail />} />
 
-            <Route path="/memos" element={<Memos />} />
-            <Route path="/memos/:id" element={<MemoDetail />} />
+              <Route path="/memos" element={<Memos />} />
+              <Route path="/memos/:id" element={<MemoDetail />} />
 
-            <Route path="/projects" element={<Projects />} />
-            <Route path="/projects/details" element={<ProjectsDetails />} />
-            <Route path="/projects/list" element={<ProjectsList />} />
-            <Route path="/projects/import" element={<ProjectsImport />} />
-            <Route path="/projects/:id" element={<ProjectDetail />} />
-            <Route path="/projects/:id/tickets" element={<ProjectTickets />} />
+              <Route path="/projects" element={<Projects />} />
+              <Route path="/projects/details" element={<ProjectsDetails />} />
+              <Route path="/projects/list" element={<ProjectsList />} />
+              <Route path="/projects/import" element={<ProjectsImport />} />
+              <Route path="/projects/:id" element={<ProjectDetail />} />
+              <Route path="/projects/:id/tickets" element={<ProjectTickets />} />
 
-            <Route path="/admin" element={<Admin />} />
-            <Route path="/admin/branding" element={<AdminBranding />} />
-            <Route path="/admin/accounting-standard" element={<AdminAccountingStandard />} />
-            <Route path="/admin/llm-config" element={<AdminLlmConfig />} />
-            <Route path="/admin/fiscal-year" element={<AdminFiscalYear />} />
-            <Route path="/admin/users" element={<AdminUsers />} />
+              <Route path="/admin" element={<Admin />} />
+              <Route path="/admin/branding" element={<AdminBranding />} />
+              <Route path="/admin/accounting-standard" element={<AdminAccountingStandard />} />
+              <Route path="/admin/llm-config" element={<AdminLlmConfig />} />
+              <Route path="/admin/fiscal-year" element={<AdminFiscalYear />} />
+              <Route path="/admin/users" element={<AdminUsers />} />
 
-            <Route path="/reports" element={<Reports />} />
-            <Route path="/reports/period-comparison" element={<ReportsPeriodComparison />} />
-            <Route path="/reports/flux-analysis" element={<ReportsFluxAnalysis />} />
-            <Route path="/reports/:slug" element={<ReportSlug />} />
+              <Route path="/reports" element={<Reports />} />
+              <Route path="/reports/period-comparison" element={<ReportsPeriodComparison />} />
+              <Route path="/reports/flux-analysis" element={<ReportsFluxAnalysis />} />
+              <Route path="/reports/:slug" element={<ReportSlug />} />
 
-            <Route path="/developers" element={<Developers />} />
-            <Route path="/developers/roster" element={<DevelopersRoster />} />
-            <Route path="/developers/cost-allocation" element={<DevelopersCostAllocation />} />
-            <Route path="/developers/:id" element={<DeveloperDetail />} />
-            <Route path="/developers/payroll-register" element={<PayrollRegister />} />
-            <Route path="/developers/payroll-register/:id" element={<PayrollRegisterDetail />} />
+              <Route path="/developers" element={<Developers />} />
+              <Route path="/developers/roster" element={<DevelopersRoster />} />
+              <Route path="/developers/cost-allocation" element={<DevelopersCostAllocation />} />
+              <Route path="/developers/:id" element={<DeveloperDetail />} />
+              <Route path="/developers/payroll-register" element={<PayrollRegister />} />
+              <Route path="/developers/payroll-register/:id" element={<PayrollRegisterDetail />} />
 
-            <Route path="/audit-package" element={<AuditPackage />} />
-            <Route path="/auditor-portal" element={<AuditorPortal />} />
-            <Route path="/audit-package/logic-flow" element={<AuditPackageLogicFlow />} />
+              <Route path="/audit-package" element={<AuditPackage />} />
+              <Route path="/auditor-portal" element={<AuditorPortal />} />
+              <Route path="/audit-package/logic-flow" element={<AuditPackageLogicFlow />} />
 
-            <Route path="*" element={<Navigate to="/dashboard" replace />} />
-          </Route>
-        </Routes>
-      </Suspense>
+              <Route path="*" element={<Navigate to="/dashboard" replace />} />
+            </Route>
+          </Routes>
+        </Suspense>
+      </RouteErrorBoundary>
     </BrowserRouter>
   );
 }
