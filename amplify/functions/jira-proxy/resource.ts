@@ -18,5 +18,5 @@ import { defineFunction } from "@aws-amplify/backend";
 export const jiraProxy = defineFunction({
   name: "jira-proxy",
   timeoutSeconds: 120, // paginated full-project sync can be slow
-  memoryMB: 512,
+  memoryMB: 1024,
 });

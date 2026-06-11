@@ -16,7 +16,7 @@
  * "not yet ported" is visible rather than a silent 404.
  */
 import { client } from "@/client";
-import { findGlobalConfig, toAWSJSON, jsonField } from "./api/_shared";
+import { findGlobalConfig, invalidateConfigCache, toAWSJSON, jsonField } from "./api/_shared";
 import { dashboardHandler } from "./api/dashboard";
 import { listDevelopers, getDeveloper } from "./api/developers";
 import { listProjects, costByType } from "./api/projects";
@@ -755,6 +755,30 @@ function jsonResponse(payload: unknown, status = 200): Response {
   });
 }
 
+// ── GET response cache + in-flight dedup ──
+// Route handlers assemble responses from full-table reads, and pages
+// re-request the same endpoints on every navigation (often several components
+// requesting the same endpoint concurrently). Cache successful GET payloads
+// briefly and coalesce identical in-flight requests. Every /api mutation
+// clears this cache AND the GlobalConfig cache — both before the handler runs
+// (so the mutation reads fresh rows) and after it completes (so subsequent
+// GETs recompute).
+const GET_CACHE_TTL_MS = 30_000;
+// Never cache: integration proxies + sync-status polling, exports, search.
+const UNCACHEABLE_GET = /^\/api\/(integrations\/|search$|auditor\/package$)|\/export$/;
+const getCache = new Map<string, { ts: number; payload: unknown }>();
+const inflightGets = new Map<string, Promise<unknown>>();
+// Bumped on every invalidation; a GET that was already in flight when a
+// mutation landed must not write its (pre-mutation) payload into the cache.
+let cacheGeneration = 0;
+
+function invalidateApiCaches(): void {
+  cacheGeneration++;
+  getCache.clear();
+  inflightGets.clear();
+  invalidateConfigCache();
+}
+
 let installed = false;
 
 export function installApiAdapter() {
@@ -785,17 +809,34 @@ export function installApiAdapter() {
       }
     }
 
+    const cacheable = method === "GET" && !UNCACHEABLE_GET.test(u.pathname);
+    const cacheKey = u.pathname + u.search;
+    if (cacheable) {
+      const hit = getCache.get(cacheKey);
+      if (hit && Date.now() - hit.ts < GET_CACHE_TTL_MS) return jsonResponse(hit.payload, 200);
+    }
+
     for (const route of routes) {
       if (route.method !== method) continue;
       const m = route.re.exec(u.pathname);
       if (!m) continue;
+      if (method !== "GET") invalidateApiCaches();
+      const startedGeneration = cacheGeneration;
       try {
-        const payload = await route.handler({
-          params: (m.groups as Record<string, string>) ?? {},
-          query: u.searchParams,
-          body,
-          method,
-        });
+        let exec = cacheable ? inflightGets.get(cacheKey) : undefined;
+        if (!exec) {
+          exec = route.handler({
+            params: (m.groups as Record<string, string>) ?? {},
+            query: u.searchParams,
+            body,
+            method,
+          });
+          if (cacheable) {
+            inflightGets.set(cacheKey, exec);
+            exec.finally(() => inflightGets.delete(cacheKey)).catch(() => {});
+          }
+        }
+        const payload = await exec;
         // Handlers may return a raw text body (e.g. a CSV download).
         if (payload && typeof payload === "object" && "__csv" in payload) {
           const p = payload as { __csv: string; __filename?: string };
@@ -809,9 +850,12 @@ export function installApiAdapter() {
           const { __status, ...rest } = payload as Record<string, unknown>;
           return jsonResponse(rest, Number(__status));
         }
+        if (cacheable && startedGeneration === cacheGeneration) getCache.set(cacheKey, { ts: Date.now(), payload });
         return jsonResponse(payload, method === "POST" ? 201 : 200);
       } catch (e) {
         return jsonResponse({ error: (e as Error).message || "Adapter error" }, 500);
+      } finally {
+        if (method !== "GET") invalidateApiCaches();
       }
     }
 

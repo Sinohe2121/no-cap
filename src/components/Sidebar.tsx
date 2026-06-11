@@ -335,13 +335,25 @@ export default function Sidebar({ collapsed, onToggle }: { collapsed: boolean; o
     const { open: openWizard, active: wizardActive } = useWizard();
 
     useEffect(() => {
+        // Show the last-known logo immediately (no fetch round trip before
+        // first paint), then refresh from the API in the background.
+        let cached: string | null = null;
+        try { cached = localStorage.getItem('branding_logo_url'); } catch { /* private mode */ }
+        if (cached) setLogoUrl(cached);
         fetch('/api/config/logo')
             .then(res => {
                 if (!res.ok) return null;
                 return res.json();
             })
             .then(data => {
-                if (data?.logoUrl) setLogoUrl(data.logoUrl);
+                if (data?.logoUrl && data.logoUrl !== cached) {
+                    setLogoUrl(data.logoUrl);
+                    try { localStorage.setItem('branding_logo_url', data.logoUrl); } catch { /* ignore */ }
+                } else if (!data?.logoUrl && cached) {
+                    // Logo was removed since we cached it — fall back to default.
+                    setLogoUrl(null);
+                    try { localStorage.removeItem('branding_logo_url'); } catch { /* ignore */ }
+                }
             })
             .catch(() => { /* silently fall back to default logo */ });
     }, []);

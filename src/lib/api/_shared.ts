@@ -21,18 +21,42 @@ export async function listAll(model: any, options: Record<string, any> = {}): Pr
   return out;
 }
 
+// ── GlobalConfig read-through cache ──
+// Config keys are read by nearly every handler (loadEngineConfig alone backs
+// 10+ routes), and each uncached read is a full GlobalConfig table scan. One
+// page load used to repeat that scan per handler. Cache the whole table (it's
+// tiny) behind a short TTL; the fetch adapter invalidates around every /api
+// mutation so write paths always see fresh rows.
+const CONFIG_CACHE_TTL_MS = 30_000;
+let configCache: { promise: Promise<any[]>; ts: number } | null = null;
+
+async function allGlobalConfig(): Promise<any[]> {
+  if (!configCache || Date.now() - configCache.ts > CONFIG_CACHE_TTL_MS) {
+    const promise = listAll(client.models.GlobalConfig);
+    configCache = { promise, ts: Date.now() };
+    promise.catch(() => {
+      if (configCache?.promise === promise) configCache = null;
+    });
+  }
+  return configCache.promise;
+}
+
+export function invalidateConfigCache(): void {
+  configCache = null;
+}
+
 /**
  * Find a single GlobalConfig row by its unique `key`.
  *
  * Do NOT use `.list({ filter: { key: { eq } }, limit: 1 })` for this: DynamoDB
  * applies `limit` to the number of rows SCANNED *before* the filter runs, so
  * `limit: 1` reads only the first row in the table and returns empty (plus an
- * ignored nextToken) whenever the target isn't that row. `listAll` paginates the
- * filtered scan to completion, so the match is always found regardless of order.
+ * ignored nextToken) whenever the target isn't that row. Reading through the
+ * full-table cache paginates to completion, so the match is always found.
  */
 export async function findGlobalConfig(key: string): Promise<any | null> {
-  const rows = await listAll(client.models.GlobalConfig, { filter: { key: { eq: key } } });
-  return rows[0] ?? null;
+  const rows = await allGlobalConfig();
+  return rows.find((r) => r.key === key) ?? null;
 }
 
 export async function configValue(key: string): Promise<string | null> {
@@ -169,7 +193,7 @@ export interface EngineConfig {
 }
 
 export async function loadEngineConfig(): Promise<EngineConfig> {
-  const rows = await listAll(client.models.GlobalConfig);
+  const rows = await allGlobalConfig();
   const cfg: Record<string, string> = {};
   for (const row of rows) cfg[row.key] = row.value;
   const parseRules = (): CapRule[] => {
