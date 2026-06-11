@@ -115,29 +115,10 @@ export function classifyTicketFull(
   return decision;
 }
 
-// ─── tiny pagination helper (DynamoDB lists page at ~100 rows) ──────
 /* eslint-disable @typescript-eslint/no-explicit-any */
-async function listAll(model: any, options: Record<string, any> = {}): Promise<any[]> {
-  const out: any[] = [];
-  let nextToken: string | null | undefined = undefined;
-  do {
-    const res: any = await model.list({ ...options, nextToken, limit: 1000 });
-    if (res?.data) out.push(...res.data);
-    nextToken = res?.nextToken;
-  } while (nextToken);
-  return out;
-}
+import { listAll, loadConfigMap } from "../shared/dynamo";
 
-async function configValue(client: any, key: string): Promise<string | null> {
-  // Paginated filtered read. `limit: 1` + filter is broken on DynamoDB (limit
-  // caps rows SCANNED before the filter), which made the engine silently fall
-  // back to hardcoded defaults instead of admin-configured rates/rules.
-  const rows = await listAll(client.models.GlobalConfig, { filter: { key: { eq: key } } });
-  return rows[0]?.value ?? null;
-}
-
-async function loadClassificationRules(client: any): Promise<CapRule[]> {
-  const value = await configValue(client, "classification_rules");
+export function parseClassificationRules(value: string | null | undefined): CapRule[] {
   if (!value) return DEFAULT_RULES;
   try {
     const parsed = JSON.parse(value);
@@ -148,8 +129,7 @@ async function loadClassificationRules(client: any): Promise<CapRule[]> {
   return DEFAULT_RULES;
 }
 
-async function loadCapitalizableStatuses(client: any): Promise<string[]> {
-  const value = await configValue(client, "CAPITALIZABLE_STATUSES");
+export function parseCapitalizableStatuses(value: string | null | undefined): string[] {
   if (!value) return DEFAULT_CAPITALIZABLE_STATUSES;
   try {
     const parsed = JSON.parse(value);
@@ -189,32 +169,46 @@ export interface PeriodCostResult {
 }
 
 // ─── the engine ─────────────────────────────────────────────────────
+/** Tables a caller (the period-close engine) has already loaded — passed in so
+ *  one close doesn't scan the same tables twice. */
+export interface PrefetchedTables {
+  config?: Map<string, string>;
+  developers?: any[];
+  allImports?: any[];
+  allEntries?: any[];
+  projects?: any[];
+  allTickets?: any[];
+}
+
 export async function calculatePeriodCosts(
   client: any,
   month: number,
   year: number,
+  pre: PrefetchedTables = {},
 ): Promise<PeriodCostResult[]> {
   const startDate = new Date(year, month - 1, 1);
   const endDate = new Date(year, month, 0, 23, 59, 59);
 
-  const developers = (await listAll(client.models.Developer, { filter: { isActive: { eq: true } } }));
-
-  const [classificationRulesRaw, standardRaw, meetingRaw, bugSpRaw, otherSpRaw, fringeRaw] = await Promise.all([
-    loadClassificationRules(client),
-    configValue(client, "ACCOUNTING_STANDARD"),
-    configValue(client, "MEETING_TIME_RATE"),
-    configValue(client, "BUG_SP_FALLBACK"),
-    configValue(client, "OTHER_SP_FALLBACK"),
-    configValue(client, "FRINGE_BENEFIT_RATE"),
+  // One parallel batch (and one GlobalConfig read for all 7 keys) — these were
+  // a dozen sequential round trips, most of them repeated GlobalConfig scans.
+  const [developers, cfg, allImports, allEntries, projects, allTicketsRaw] = await Promise.all([
+    pre.developers ?? listAll(client.models.Developer, { filter: { isActive: { eq: true } } }),
+    pre.config ?? loadConfigMap(client),
+    pre.allImports ?? listAll(client.models.PayrollImport),
+    pre.allEntries ?? listAll(client.models.PayrollEntry),
+    pre.projects ?? listAll(client.models.Project),
+    pre.allTickets ?? listAll(client.models.JiraTicket),
   ]);
-  const rules = classificationRulesRaw;
-  const capitalizableStatuses = await loadCapitalizableStatuses(client);
 
+  const rules = parseClassificationRules(cfg.get("classification_rules"));
+  const capitalizableStatuses = parseCapitalizableStatuses(cfg.get("CAPITALIZABLE_STATUSES"));
+  const fringeRaw = cfg.get("FRINGE_BENEFIT_RATE");
   const globalFringeRate = fringeRaw ? parseFloat(fringeRaw) : 0.25;
-  const accountingStandard = standardRaw || "ASC_350_40";
+  const accountingStandard = cfg.get("ACCOUNTING_STANDARD") || "ASC_350_40";
+  const meetingRaw = cfg.get("MEETING_TIME_RATE");
   const globalMeetingRate = meetingRaw ? parseFloat(meetingRaw) : 0;
-  const bugSpFallback = parseFloat(bugSpRaw ?? "1") || 1;
-  const otherSpFallback = parseFloat(otherSpRaw ?? "1") || 1;
+  const bugSpFallback = parseFloat(cfg.get("BUG_SP_FALLBACK") ?? "1") || 1;
+  const otherSpFallback = parseFloat(cfg.get("OTHER_SP_FALLBACK") ?? "1") || 1;
 
   const appliedSP = (ticket: { storyPoints: number; issueType: string }) =>
     ticket.storyPoints > 0
@@ -222,13 +216,11 @@ export async function calculatePeriodCosts(
       : (ticket.issueType || "").toUpperCase() === "BUG" ? bugSpFallback : otherSpFallback;
 
   // ── Payroll for the period (replaces prisma payDate range + include entries)
-  const allImports = await listAll(client.models.PayrollImport);
   const periodImports = allImports.filter((imp: any) => {
     const d = new Date(imp.payDate);
     return d >= startDate && d <= endDate;
   });
   const importIds = new Set(periodImports.map((i: any) => i.id));
-  const allEntries = await listAll(client.models.PayrollEntry);
   const payrollSalaryByDev: Record<string, number> = {};
   const payrollSbcByDev: Record<string, number> = {};
   for (const entry of allEntries) {
@@ -241,9 +233,7 @@ export async function calculatePeriodCosts(
 
   // ── Tickets active in period (fetch + in-memory filter; project attached via map)
   const devIds = new Set(developers.map((d: any) => d.id));
-  const projects = await listAll(client.models.Project);
   const projectById = new Map<string, any>(projects.map((p: any) => [p.id, p]));
-  const allTicketsRaw = await listAll(client.models.JiraTicket);
   const allTickets = allTicketsRaw
     .filter((t: any) => t.assigneeId && devIds.has(t.assigneeId))
     .filter((t: any) => isTicketActiveInPeriod(

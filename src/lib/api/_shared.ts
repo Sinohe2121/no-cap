@@ -63,6 +63,59 @@ export async function configValue(key: string): Promise<string | null> {
   return (await findGlobalConfig(key))?.value ?? null;
 }
 
+// ── Secondary-index reads ──
+// The schema defines GSIs (journalEntriesByPeriodId, auditTrailsByJournalEntryId,
+// controlEventsByPeriodId) but the handlers historically full-table-scanned and
+// filtered client-side. These helpers use the generated index query when the
+// client exposes it (a true DynamoDB Query — round trips scale with MATCHING
+// rows) and fall back to a server-side filtered scan otherwise, so they can
+// never return worse results than the old code.
+
+/** Page a generated Gen-2 index query to completion; null if unavailable/incompatible. */
+async function tryIndexQuery(model: any, queryName: string, args: Record<string, any>): Promise<any[] | null> {
+  const fn = model?.[queryName];
+  if (typeof fn !== "function") return null;
+  try {
+    const out: any[] = [];
+    let nextToken: string | null | undefined = undefined;
+    do {
+      const res: any = await fn(args, { nextToken, limit: 1000 });
+      if (res?.errors?.length) return null;
+      if (res?.data) out.push(...res.data);
+      nextToken = res?.nextToken;
+    } while (nextToken);
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+/** All JournalEntry rows for one period. */
+export async function journalEntriesForPeriod(periodId: string): Promise<any[]> {
+  return (await tryIndexQuery(client.models.JournalEntry, "listJournalEntryByPeriodId", { periodId }))
+    ?? listAll(client.models.JournalEntry, { filter: { periodId: { eq: periodId } } });
+}
+
+/** All ControlEvent rows for one period. */
+export async function controlEventsForPeriod(periodId: string): Promise<any[]> {
+  return (await tryIndexQuery(client.models.ControlEvent, "listControlEventByPeriodId", { periodId }))
+    ?? listAll(client.models.ControlEvent, { filter: { periodId: { eq: periodId } } });
+}
+
+/** AuditTrail rows for a set of journal entries (parallel per-entry index
+ *  queries; one filtered scan as the fallback). */
+export async function auditTrailsForJournalEntries(jeIds: string[]): Promise<any[]> {
+  if (jeIds.length === 0) return [];
+  const model = client.models.AuditTrail;
+  const perEntry = await Promise.all(
+    jeIds.map((id) => tryIndexQuery(model, "listAuditTrailByJournalEntryId", { journalEntryId: id })),
+  );
+  if (perEntry.every((r) => r !== null)) return (perEntry as any[][]).flat();
+  const idSet = new Set(jeIds);
+  const all = await listAll(model);
+  return all.filter((a: any) => idSet.has(a.journalEntryId));
+}
+
 export const MONTH_NAMES = [
   "January", "February", "March", "April", "May", "June",
   "July", "August", "September", "October", "November", "December",

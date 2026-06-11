@@ -30,8 +30,10 @@ import {
   formatPeriodLabel,
   calculateTicketAmortization,
   calculateAmortization,
-  type CapRule,
+  parseClassificationRules,
+  parseCapitalizableStatuses,
 } from "../period-costs/calc";
+import { listAll, inChunks, loadConfigMap } from "../shared/dynamo";
 
 const ACCOUNTS = {
   WIP_SOFTWARE: "WIP — Software Assets",
@@ -54,47 +56,6 @@ const GENERATING_LOCK_MS = 15 * 60 * 1000;
  *  eventually breaks exact tie-outs between entries and rollups. */
 const cents = (n: number): number => Math.round(n * 100) / 100;
 
-async function listAll(model: any, options: Record<string, any> = {}): Promise<any[]> {
-  const out: any[] = [];
-  let nextToken: string | null | undefined = undefined;
-  do {
-    const res: any = await model.list({ ...options, nextToken, limit: 1000 });
-    if (res?.data) out.push(...res.data);
-    nextToken = res?.nextToken;
-  } while (nextToken);
-  return out;
-}
-
-/** Run fn over items in parallel chunks of `size`. Sequential per-row writes
- *  for 1000+-ticket periods blow AppSync's hard 30s resolver cap. */
-async function inChunks<T>(items: T[], size: number, fn: (item: T) => Promise<void>): Promise<void> {
-  for (let i = 0; i < items.length; i += size) {
-    await Promise.all(items.slice(i, i + size).map(fn));
-  }
-}
-async function configVal(client: any, key: string): Promise<string | null> {
-  // Paginated filtered read — `limit: 1` + filter is broken on DynamoDB (limit
-  // caps rows SCANNED before the filter), which made the close engine silently
-  // ignore admin-configured rules/threshold/amortization life.
-  return (await listAll(client.models.GlobalConfig, { filter: { key: { eq: key } } }))[0]?.value ?? null;
-}
-async function loadRules(client: any): Promise<CapRule[]> {
-  const v = await configVal(client, "classification_rules");
-  if (!v) return DEFAULT_RULES;
-  try { const p = JSON.parse(v); if (Array.isArray(p) && p.length) return [...p].sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0)); } catch { /* */ }
-  return DEFAULT_RULES;
-}
-async function loadCapStatuses(client: any): Promise<string[]> {
-  const v = await configVal(client, "CAPITALIZABLE_STATUSES");
-  if (!v) return ["DEV", "LIVE"];
-  try { const p = JSON.parse(v); if (Array.isArray(p)) return p.map((s) => String(s).toUpperCase()).filter((s) => ["PLANNING", "DEV", "LIVE", "RETIRED"].includes(s)); } catch { /* */ }
-  return ["DEV", "LIVE"];
-}
-const DEFAULT_RULES: CapRule[] = [
-  { priority: 1, issueType: "BUG", projectStatus: "ANY", projectCapitalizable: null, action: "EXPENSE" },
-  { priority: 2, issueType: "STORY", projectStatus: "ANY", projectCapitalizable: true, action: "CAPITALIZE" },
-  { priority: 3, issueType: "ANY", projectStatus: "ANY", projectCapitalizable: null, action: "EXPENSE" },
-];
 
 /**
  * Close-control actions (review / lock / reopen) with maker-checker:
@@ -160,9 +121,8 @@ export async function closePeriod(client: any, month: number, year: number, acto
   const startDate = new Date(year, month - 1, 1);
   const endDate = new Date(year, month, 0, 23, 59, 59);
   const periodLabelGuess = formatPeriodLabel(month, year);
-  const allImports = await listAll(m.PayrollImport);
+  const [allImports, allTicketsRaw] = await Promise.all([listAll(m.PayrollImport), listAll(m.JiraTicket)]);
   const payrollCount = allImports.filter((i: any) => { const d = new Date(i.payDate); return d >= startDate && d <= endDate; }).length;
-  const allTicketsRaw = await listAll(m.JiraTicket);
   const ticketActive = (t: any, label: string) => isTicketActiveInPeriod({ importPeriod: t.importPeriod ?? null, resolutionDate: t.resolutionDate ? new Date(t.resolutionDate) : null }, label);
   const ticketCount = allTicketsRaw.filter((t: any) => ticketActive(t, periodLabelGuess)).length;
   const missing: string[] = [];
@@ -196,29 +156,56 @@ async function generate(
 ): Promise<any> {
   const { month, year, period, actor, startDate, endDate, allImports, allTicketsRaw, ticketActive } = ctx;
 
+  // ── Load everything the close needs in one parallel batch ──
+  // All JEs (current period's to reverse + delete; other periods' AMORTIZATION
+  // entries as the booked-to-date base), all audit trails, projects, active
+  // developers, payroll entries, and ONE GlobalConfig read for every key the
+  // engine consumes (each key used to be its own full-table scan).
+  const [allJEs, allAudits, allProjects, activeDevelopers, allPayrollEntries, cfg] = await Promise.all([
+    listAll(m.JournalEntry),
+    listAll(m.AuditTrail),
+    listAll(m.Project),
+    listAll(m.Developer, { filter: { isActive: { eq: true } } }),
+    listAll(m.PayrollEntry),
+    loadConfigMap(client),
+  ]);
+
+  // In-memory rollup state. The engine is the only writer of Project
+  // .accumulatedCost and JiraTicket.allocatedAmount/.firstCapitalizedDate, and
+  // the GENERATING lock (+ reservedConcurrency=1) serializes closes — so the
+  // tables loaded above ARE the current values, and the reverse/re-capitalize
+  // phases below can compute against these maps instead of re-reading every
+  // row before writing it (the old get-then-update doubled the write-phase
+  // round trips and, for tickets fully reversed then re-capitalized in the
+  // same run, restored firstCapitalizedDate from a stale pre-reversal read).
+  const projAcc = new Map<string, number>(allProjects.map((p: any) => [p.id, p.accumulatedCost ?? 0]));
+  const ticketState = new Map<string, { allocatedAmount: number; firstCapitalizedDate: string | null }>(
+    allTicketsRaw.map((t: any) => [t.id, { allocatedAmount: t.allocatedAmount || 0, firstCapitalizedDate: t.firstCapitalizedDate ?? null }]),
+  );
+
   // ── Reverse prior generation ──
-  // All JEs are loaded once: the current period's (to reverse + delete) and the
-  // other periods' AMORTIZATION entries (the booked-to-date amortization base).
-  const allJEs = await listAll(m.JournalEntry);
   const periodJEs = allJEs.filter((e: any) => e.periodId === period.id);
   const existingCap = periodJEs.filter((e: any) => e.entryType === ENTRY_TYPES.CAPITALIZATION);
   // reverse project accumulatedCost
   const decrements: Record<string, number> = {};
   for (const e of existingCap) if (e.projectId) decrements[e.projectId] = (decrements[e.projectId] || 0) + e.amount;
-  for (const [pid, amt] of Object.entries(decrements)) {
-    const proj = (await m.Project.get({ id: pid })).data;
-    if (proj) await m.Project.update({ id: pid, accumulatedCost: cents(Math.max(0, (proj.accumulatedCost ?? 0) - amt)) });
-  }
+  await inChunks(Object.entries(decrements), 10, async ([pid, amt]) => {
+    if (!projAcc.has(pid)) return;
+    const newVal = cents(Math.max(0, projAcc.get(pid)! - amt));
+    projAcc.set(pid, newVal);
+    await m.Project.update({ id: pid, accumulatedCost: newVal });
+  });
   // reverse ticket allocatedAmount via the cap entries' audit trails
-  const allAudits = await listAll(m.AuditTrail);
   const periodJEIds = new Set(periodJEs.map((e: any) => e.id));
   const capJEIds = new Set(existingCap.map((e: any) => e.id));
   const ticketReversal: Record<string, number> = {};
   for (const at of allAudits) if (capJEIds.has(at.journalEntryId)) ticketReversal[at.jiraTicketId] = (ticketReversal[at.jiraTicketId] || 0) + at.allocatedAmount;
   await inChunks(Object.entries(ticketReversal), 40, async ([tid, amt]) => {
-    const t = (await m.JiraTicket.get({ id: tid })).data;
+    const t = ticketState.get(tid);
     if (!t) return;
-    const newAmount = cents(Math.max(0, (t.allocatedAmount || 0) - amt));
+    const newAmount = cents(Math.max(0, t.allocatedAmount - amt));
+    t.allocatedAmount = newAmount;
+    if (newAmount <= 0) t.firstCapitalizedDate = null;
     await m.JiraTicket.update({ id: tid, allocatedAmount: newAmount, ...(newAmount <= 0 ? { firstCapitalizedDate: null } : {}) });
   });
   // delete prior audit trails + journal entries for the period
@@ -227,7 +214,14 @@ async function generate(
   await inChunks(periodJEs, 40, async (e: any) => { await m.JournalEntry.delete({ id: e.id }); });
 
   // ── STEP 1: developer-level costs ──
-  const costResults = await calculatePeriodCosts(client, month, year);
+  const costResults = await calculatePeriodCosts(client, month, year, {
+    config: cfg,
+    developers: activeDevelopers,
+    allImports,
+    allEntries: allPayrollEntries,
+    projects: allProjects,
+    allTickets: allTicketsRaw,
+  });
   let totalCapitalized = 0, totalExpensedBugs = 0, totalExpensedTasks = 0, totalAdjustment = 0, totalFullyLoadedPayroll = 0;
   const projectCaps: Record<string, number> = {}, projectBugExps: Record<string, number> = {}, projectTaskExps: Record<string, number> = {};
   for (const r of costResults) {
@@ -245,32 +239,32 @@ async function generate(
     }
   }
 
-  const allProjectIds = Array.from(new Set([...Object.keys(projectCaps), ...Object.keys(projectBugExps), ...Object.keys(projectTaskExps)].filter((id) => id !== UNALLOCATED_KEY)));
-  const allProjects = await listAll(m.Project);
+  const allProjectIds = new Set([...Object.keys(projectCaps), ...Object.keys(projectBugExps), ...Object.keys(projectTaskExps)].filter((id) => id !== UNALLOCATED_KEY));
   const projectMap = new Map(allProjects.map((p: any) => [p.id, p]));
   const projectNameMap = new Map(allProjects.map((p: any) => [p.id, p.name]));
-  const rules = await loadRules(client);
-  const capitalizableStatuses = await loadCapStatuses(client);
   // Same standard the allocation engine applied — classification re-derivations
   // below MUST match calculatePeriodCosts (including the ASU 2025-06 gates) or
-  // audit trails disagree with the journal entries they substantiate.
-  const accountingStandard = (await configVal(client, "ACCOUNTING_STANDARD")) || "ASC_350_40";
+  // audit trails disagree with the journal entries they substantiate. All keys
+  // come from the single GlobalConfig read the engine itself consumed.
+  const rules = parseClassificationRules(cfg.get("classification_rules"));
+  const capitalizableStatuses = parseCapitalizableStatuses(cfg.get("CAPITALIZABLE_STATUSES"));
+  const accountingStandard = cfg.get("ACCOUNTING_STANDARD") || "ASC_350_40";
   const classify = (t: any, proj: any) => classifyTicketFull(rules, t, proj, capitalizableStatuses, accountingStandard);
   // Logic Matrix variables (admin → accounting standard):
   //  • CAPITALIZATION_THRESHOLD — minimum period capitalizable cost per project;
   //    below it the amount is EXPENSED instead (0 = gate off).
   //  • DEFAULT_AMORTIZATION_LIFE — fallback amortization months wherever a
   //    project/ticket has no explicit value.
-  const capThreshold = parseFloat((await configVal(client, "CAPITALIZATION_THRESHOLD")) ?? "0") || 0;
-  const defaultAmortLife = parseInt((await configVal(client, "DEFAULT_AMORTIZATION_LIFE")) ?? "36", 10) || 36;
+  const capThreshold = parseFloat(cfg.get("CAPITALIZATION_THRESHOLD") ?? "0") || 0;
+  const defaultAmortLife = parseInt(cfg.get("DEFAULT_AMORTIZATION_LIFE") ?? "36", 10) || 36;
   const projectAmortMap = new Map(allProjects.map((p: any) => [p.id, p.amortizationMonths ?? defaultAmortLife]));
 
   const periodLabel = allImports.filter((i: any) => { const d = new Date(i.payDate); return d >= startDate && d <= endDate; })[0]?.label ?? formatPeriodLabel(month, year);
-  const periodTickets = allTicketsRaw.filter((t: any) => t.projectId && allProjectIds.includes(t.projectId) && ticketActive(t, periodLabel));
+  const periodTickets = allTicketsRaw.filter((t: any) => t.projectId && allProjectIds.has(t.projectId) && ticketActive(t, periodLabel));
   const ticketLookup = new Map<string, any[]>();
   for (const t of periodTickets) { const key = `${t.projectId}::${t.assigneeId}`; const arr = ticketLookup.get(key) ?? []; arr.push(t); ticketLookup.set(key, arr); }
-  const bugSpFallback = parseFloat((await configVal(client, "BUG_SP_FALLBACK")) ?? "1") || 1;
-  const otherSpFallback = parseFloat((await configVal(client, "OTHER_SP_FALLBACK")) ?? "1") || 1;
+  const bugSpFallback = parseFloat(cfg.get("BUG_SP_FALLBACK") ?? "1") || 1;
+  const otherSpFallback = parseFloat(cfg.get("OTHER_SP_FALLBACK") ?? "1") || 1;
   const appliedSP = (t: any) => (t.storyPoints > 0 ? t.storyPoints : (t.issueType || "").toUpperCase() === "BUG" ? bugSpFallback : otherSpFallback);
 
   // ── STEP 2: capitalization entries ──
@@ -278,10 +272,11 @@ async function generate(
   // after all JEs exist — one row per ticket per JE, the dominant write volume
   // (sequential creates for a 1500+-ticket period alone exceed the 30s cap).
   const pendingAudits: any[] = [];
-  const ticketUpdates: { id: string; allocation: number; amortMonths: number; firstCap: boolean }[] = [];
+  const createdEntries: any[] = [];
+  const ticketUpdates: { id: string; allocation: number; amortMonths: number }[] = [];
   const projInc: Record<string, number> = {};
-  for (const [projectId, amount] of Object.entries(projectCaps)) {
-    if (projectId === UNALLOCATED_KEY) continue;
+  await inChunks(Object.entries(projectCaps), 10, async ([projectId, amount]) => {
+    if (projectId === UNALLOCATED_KEY) return;
     // CAPITALIZATION_THRESHOLD gate: a project whose capitalizable cost for the
     // period is under the configured minimum is EXPENSED instead — proper
     // expense JE with the same per-ticket audit trails, but no WIP rollup, no
@@ -292,6 +287,7 @@ async function generate(
         ? { entryType: ENTRY_TYPES.EXPENSE_TASK, debitAccount: ACCOUNTS.RD_EXPENSE_SOFTWARE, creditAccount: ACCOUNTS.ACCRUED_PAYROLL, amount: cents(amount), description: `Below capitalization threshold ($${capThreshold}) — ${projectNameMap.get(projectId) ?? projectId}`, periodId: period.id, projectId, createdBy: actor }
         : { entryType: ENTRY_TYPES.CAPITALIZATION, debitAccount: ACCOUNTS.WIP_SOFTWARE, creditAccount: ACCOUNTS.RD_SALARIES, amount: cents(amount), description: `Capitalize ${projectNameMap.get(projectId) ?? projectId} development costs`, periodId: period.id, projectId, createdBy: actor },
     )).data;
+    createdEntries.push(entry);
     for (const r of costResults) {
       const proj = r.projectBreakdown.find((p) => p.projectId === projectId && p.isCapitalizable && p.amount > 0);
       if (!proj) continue;
@@ -301,7 +297,7 @@ async function generate(
       for (const ticket of capTickets) {
         const alloc = cents(localPoints > 0 ? proj.amount * (appliedSP(ticket) / localPoints) : 0);
         pendingAudits.push({ journalEntryId: entry.id, jiraTicketId: ticket.id, developerName: r.developerName, ticketId: ticket.ticketId, allocatedAmount: alloc });
-        if (!belowThreshold) ticketUpdates.push({ id: ticket.id, allocation: alloc, amortMonths: projectAmortMap.get(projectId) ?? defaultAmortLife, firstCap: !ticket.firstCapitalizedDate });
+        if (!belowThreshold) ticketUpdates.push({ id: ticket.id, allocation: alloc, amortMonths: projectAmortMap.get(projectId) ?? defaultAmortLife });
       }
     }
     if (belowThreshold) {
@@ -310,23 +306,32 @@ async function generate(
     } else {
       projInc[projectId] = (projInc[projectId] || 0) + amount;
     }
-  }
-  // apply ticket + project rollups (read-modify-write, parallel chunks)
+  });
+  // apply ticket + project rollups against the in-memory post-reversal state
+  // (no per-row re-read; firstCapitalizedDate is judged on the post-reversal
+  // value, so a fully-reversed ticket re-capitalized in this run gets a fresh
+  // date instead of keeping none).
   await inChunks(ticketUpdates, 40, async (u) => {
-    const t = (await m.JiraTicket.get({ id: u.id })).data;
+    const t = ticketState.get(u.id);
     if (!t) return;
-    await m.JiraTicket.update({ id: u.id, allocatedAmount: cents((t.allocatedAmount || 0) + u.allocation), amortizationMonths: u.amortMonths, ...(u.firstCap ? { firstCapitalizedDate: startDate.toISOString() } : {}) });
+    const firstCap = !t.firstCapitalizedDate;
+    t.allocatedAmount = cents(t.allocatedAmount + u.allocation);
+    if (firstCap) t.firstCapitalizedDate = startDate.toISOString();
+    await m.JiraTicket.update({ id: u.id, allocatedAmount: t.allocatedAmount, amortizationMonths: u.amortMonths, ...(firstCap ? { firstCapitalizedDate: t.firstCapitalizedDate } : {}) });
   });
   await inChunks(Object.entries(projInc), 10, async ([pid, amt]) => {
-    const proj = (await m.Project.get({ id: pid })).data;
-    if (proj) await m.Project.update({ id: pid, accumulatedCost: cents((proj.accumulatedCost ?? 0) + amt) });
+    if (!projAcc.has(pid)) return;
+    const newVal = cents(projAcc.get(pid)! + amt);
+    projAcc.set(pid, newVal);
+    await m.Project.update({ id: pid, accumulatedCost: newVal });
   });
 
   // ── STEP 3: expense entries ──
-  for (const [projectId, amount] of Object.entries(projectBugExps)) {
-    if (amount <= 0 || projectId === UNALLOCATED_KEY) continue;
+  await inChunks(Object.entries(projectBugExps), 10, async ([projectId, amount]) => {
+    if (amount <= 0 || projectId === UNALLOCATED_KEY) return;
     totalExpensedBugs += amount;
     const entry = (await m.JournalEntry.create({ entryType: ENTRY_TYPES.EXPENSE_BUG, debitAccount: ACCOUNTS.RD_EXPENSE_SOFTWARE, creditAccount: ACCOUNTS.ACCRUED_PAYROLL, amount: cents(amount), description: `Bug/defect costs — ${projectNameMap.get(projectId) ?? projectId}`, periodId: period.id, projectId, createdBy: actor })).data;
+    createdEntries.push(entry);
     for (const r of costResults) {
       const proj = r.projectBreakdown.find((p) => p.projectId === projectId && !p.isCapitalizable && p.bugAmount > 0);
       if (!proj) continue;
@@ -339,12 +344,13 @@ async function generate(
       const pts = bugTickets.reduce((s, t) => s + appliedSP(t), 0);
       for (const ticket of bugTickets) pendingAudits.push({ journalEntryId: entry.id, jiraTicketId: ticket.id, developerName: r.developerName, ticketId: ticket.ticketId, allocatedAmount: cents(pts > 0 ? proj.bugAmount * (appliedSP(ticket) / pts) : 0) });
     }
-  }
-  for (const [projectId, amount] of Object.entries(projectTaskExps)) {
-    if (amount <= 0) continue;
+  });
+  await inChunks(Object.entries(projectTaskExps), 10, async ([projectId, amount]) => {
+    if (amount <= 0) return;
     const isUnalloc = projectId === UNALLOCATED_KEY;
     totalExpensedTasks += amount;
     const entry = (await m.JournalEntry.create({ entryType: ENTRY_TYPES.EXPENSE_TASK, debitAccount: ACCOUNTS.RD_EXPENSE_SOFTWARE, creditAccount: ACCOUNTS.ACCRUED_PAYROLL, amount: cents(amount), description: isUnalloc ? "Unallocated labor — developers with no ticket assignments" : `Task/overhead costs — ${projectNameMap.get(projectId) ?? projectId}`, periodId: period.id, projectId: isUnalloc ? null : projectId, createdBy: actor })).data;
+    createdEntries.push(entry);
     if (!isUnalloc) {
       for (const r of costResults) {
         const proj = r.projectBreakdown.find((p) => p.projectId === projectId && !p.isCapitalizable && p.taskAmount > 0);
@@ -360,8 +366,11 @@ async function generate(
         for (const ticket of taskTickets) pendingAudits.push({ journalEntryId: entry.id, jiraTicketId: ticket.id, developerName: r.developerName, ticketId: ticket.ticketId, allocatedAmount: cents(pts > 0 ? proj.taskAmount * (appliedSP(ticket) / pts) : 0) });
       }
     }
+  });
+  if (totalAdjustment > 0) {
+    const entry = (await m.JournalEntry.create({ entryType: ENTRY_TYPES.ADJUSTMENT, debitAccount: ACCOUNTS.OVERHEAD_PAYROLL, creditAccount: ACCOUNTS.ACCRUED_PAYROLL, amount: cents(totalAdjustment), description: `Meeting-time / overhead adjustment — ${year}-${String(month).padStart(2, "0")}`, periodId: period.id, projectId: null, createdBy: actor })).data;
+    createdEntries.push(entry);
   }
-  if (totalAdjustment > 0) await m.JournalEntry.create({ entryType: ENTRY_TYPES.ADJUSTMENT, debitAccount: ACCOUNTS.OVERHEAD_PAYROLL, creditAccount: ACCOUNTS.ACCRUED_PAYROLL, amount: cents(totalAdjustment), description: `Meeting-time / overhead adjustment — ${year}-${String(month).padStart(2, "0")}`, periodId: period.id, projectId: null, createdBy: actor });
 
   // ── STEP 4: ticket-level amortization (booked-schedule reconciliation) ──
   // Amortization already booked per ticket in OTHER periods = sum of that
@@ -400,11 +409,12 @@ async function generate(
       totalAmortization += charge;
     }
   }
-  for (const [projectId, { amount, projectName, ticketDetails }] of Object.entries(projectAmortCharges)) {
-    if (amount <= 0) continue;
+  await inChunks(Object.entries(projectAmortCharges), 10, async ([projectId, { amount, projectName, ticketDetails }]) => {
+    if (amount <= 0) return;
     const entry = (await m.JournalEntry.create({ entryType: ENTRY_TYPES.AMORTIZATION, debitAccount: ACCOUNTS.AMORTIZATION_EXPENSE, creditAccount: ACCOUNTS.ACCUMULATED_AMORT, amount: cents(amount), description: `Monthly amortization for ${projectName} (ticket-level)`, periodId: period.id, projectId, createdBy: actor })).data;
+    createdEntries.push(entry);
     for (const td of ticketDetails) pendingAudits.push({ journalEntryId: entry.id, jiraTicketId: td.ticketDbId, developerName: "Amortization", ticketId: td.ticketId, allocatedAmount: td.monthlyAmort });
-  }
+  });
 
   // Bulk-create ALL collected audit-trail rows in parallel chunks.
   await inChunks(pendingAudits, 40, async (row) => { await m.AuditTrail.create(row); });
@@ -416,7 +426,7 @@ async function generate(
   // off the LEGACY basis only (passing accumulatedCost in re-levelized the
   // schedule every period and double-counted the ticket layer).
   const legacyProjects = allProjects.filter((p: any) => (p.startingBalance ?? 0) > 0 && p.launchDate && (p.amortizationMonths ?? 0) > 0);
-  for (const project of legacyProjects) {
+  await inChunks(legacyProjects, 10, async (project: any) => {
     const sched = calculateAmortization(0, project.startingBalance ?? 0, project.startingAmortization ?? 0, project.amortizationMonths ?? defaultAmortLife, new Date(project.launchDate), asOfDate);
     // Already-booked legacy charges live in prior periods' legacy JEs (tagged
     // in the description; legacy entries carry no per-ticket audit rows).
@@ -427,9 +437,10 @@ async function generate(
     const charge = cents(Math.min(Math.max(0, sched.totalAmortization - (project.startingAmortization ?? 0) - bookedLegacy), remaining));
     if (charge > 0.005) {
       totalAmortization += charge;
-      await m.JournalEntry.create({ entryType: ENTRY_TYPES.AMORTIZATION, debitAccount: ACCOUNTS.AMORTIZATION_EXPENSE, creditAccount: ACCOUNTS.ACCUMULATED_AMORT, amount: charge, description: `Monthly amortization for ${project.name} (legacy asset)`, periodId: period.id, projectId: project.id, createdBy: actor });
+      const entry = (await m.JournalEntry.create({ entryType: ENTRY_TYPES.AMORTIZATION, debitAccount: ACCOUNTS.AMORTIZATION_EXPENSE, creditAccount: ACCOUNTS.ACCUMULATED_AMORT, amount: charge, description: `Monthly amortization for ${project.name} (legacy asset)`, periodId: period.id, projectId: project.id, createdBy: actor })).data;
+      createdEntries.push(entry);
     }
-  }
+  });
 
   const totalExpensed = totalExpensedBugs + totalExpensedTasks;
   const controlDelta = totalFullyLoadedPayroll - (totalCapitalized + totalExpensedBugs + totalExpensedTasks + totalAdjustment);
@@ -460,11 +471,13 @@ async function generate(
     periodId: period.id,
   });
 
-  const newEntries = await listAll(m.JournalEntry, { filter: { periodId: { eq: period.id } } });
+  // Every JE this run created was collected as it was written — no need to
+  // re-scan the table to echo them back.
   return {
     message: "Journal entries generated",
     totalCapitalized, totalExpensed, totalExpensedBugs, totalExpensedTasks, totalAdjustment, totalAmortization, totalFullyLoadedPayroll, controlDelta,
-    entries: newEntries
+    entries: createdEntries
+      .filter(Boolean)
       .sort((a, b) => String(a.entryType).localeCompare(String(b.entryType)))
       .map((e) => ({ entryType: e.entryType, amount: e.amount, projectName: projectNameMap.get(e.projectId) || (e.entryType === ENTRY_TYPES.ADJUSTMENT ? "Period Adjustment" : "Unknown"), projectId: e.projectId, description: e.description })),
   };

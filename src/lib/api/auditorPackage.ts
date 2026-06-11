@@ -10,7 +10,7 @@
  * period rollups) — never from a re-run of the engine — so the package is the
  * book of record, not a recomputation that could drift from it.
  */
-import { client, listAll, loadEngineConfig } from "./_shared";
+import { client, listAll, loadEngineConfig, auditTrailsForJournalEntries, controlEventsForPeriod } from "./_shared";
 
 const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -20,13 +20,14 @@ export async function auditorPackage(query: URLSearchParams): Promise<any> {
   const year = parseInt(query.get("year") || "0", 10);
   if (!month || month < 1 || month > 12 || !year) return { __status: 400, error: "Valid month and year required" };
 
-  const [periods, journals, audits, projects, tickets, controlEvents, ec] = await Promise.all([
+  // The journal register stays a full read — the T6 roll-forward needs every
+  // period's CAPITALIZATION/AMORTIZATION history. Audit trails + control
+  // events narrow to this period via their indexes.
+  const [periods, journals, projects, tickets, ec] = await Promise.all([
     listAll(client.models.AccountingPeriod),
     listAll(client.models.JournalEntry),
-    listAll(client.models.AuditTrail),
     listAll(client.models.Project),
     listAll(client.models.JiraTicket),
-    listAll(client.models.ControlEvent),
     loadEngineConfig(),
   ]);
   const period = periods.find((p) => p.month === month && p.year === year);
@@ -35,6 +36,10 @@ export async function auditorPackage(query: URLSearchParams): Promise<any> {
   const projName = new Map(projects.map((p) => [p.id, p.name]));
   const ticketById = new Map(tickets.map((t) => [t.id, t]));
   const periodJEs = journals.filter((j) => j.periodId === period.id);
+  const [audits, controlEvents] = await Promise.all([
+    auditTrailsForJournalEntries(periodJEs.map((j) => j.id)),
+    controlEventsForPeriod(period.id),
+  ]);
   const trailsByJE = new Map<string, any[]>();
   for (const a of audits) { const arr = trailsByJE.get(a.journalEntryId) ?? []; arr.push(a); trailsByJE.set(a.journalEntryId, arr); }
 
