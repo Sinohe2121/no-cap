@@ -6,6 +6,7 @@ import { jiraProxy } from "../functions/jira-proxy/resource";
 import { periodClose } from "../functions/period-close/resource";
 import { fluxAnalysis } from "../functions/flux-analysis/resource";
 import { githubSync } from "../functions/github-sync/resource";
+import { dashboardSummary } from "../functions/dashboard-summary/resource";
 
 /**
  * no-cap data model — ported from the pre-workbench Prisma/Postgres schema
@@ -419,6 +420,18 @@ const schema = a.schema({
     .handler(a.handler.function(periodCosts))
     .authorization((allow) => [allow.authenticated()]),
 
+  // ─── Custom query: dashboard KPI/chart aggregation (Lambda-backed) ──
+  // Replaces the browser-side GET /api/dashboard aggregation (six full-table
+  // reads per uncached load). Args are YYYY-MM-DD bounds; omitted/invalid
+  // values default to Jan 1 of the current year → now. See
+  // functions/dashboard-summary.
+  dashboardSummary: a
+    .query()
+    .arguments({ start: a.string(), end: a.string() })
+    .returns(a.json())
+    .handler(a.handler.function(dashboardSummary))
+    .authorization((allow) => [allow.authenticated()]),
+
   // ─── Custom mutation: AI policy-memo generation (Lambda-backed) ───
   // Replaces POST /api/memos/generate. Reads LlmConfig + financial data,
   // calls the configured LLM, persists a PolicyMemo, returns it as JSON.
@@ -490,6 +503,7 @@ const schema = a.schema({
     allow.resource(periodClose),
     allow.resource(fluxAnalysis),
     allow.resource(githubSync),
+    allow.resource(dashboardSummary),
   ]);
 
 export type Schema = ClientSchema<typeof schema>;
