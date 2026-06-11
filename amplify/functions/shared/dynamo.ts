@@ -34,6 +34,6 @@ export async function inChunks<T>(items: T[], size: number, fn: (item: T) => Pro
 export async function loadConfigMap(client: any): Promise<Map<string, string>> {
   const rows = await listAll(client.models.GlobalConfig);
   const map = new Map<string, string>();
-  for (const row of rows) if (row?.key != null) map.set(row.key, row.value);
+  for (const row of rows) if (row?.key != null && row.value != null) map.set(row.key, row.value);
   return map;
 }

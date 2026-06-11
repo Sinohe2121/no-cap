@@ -71,21 +71,35 @@ export async function configValue(key: string): Promise<string | null> {
 // rows) and fall back to a server-side filtered scan otherwise, so they can
 // never return worse results than the old code.
 
+const warnedFallbacks = new Set<string>();
+function warnIndexFallback(queryName: string): void {
+  if (warnedFallbacks.has(queryName)) return;
+  warnedFallbacks.add(queryName);
+  console.warn(`[api] index query ${queryName} unavailable — falling back to table scan`);
+}
+
 /** Page a generated Gen-2 index query to completion; null if unavailable/incompatible. */
 async function tryIndexQuery(model: any, queryName: string, args: Record<string, any>): Promise<any[] | null> {
   const fn = model?.[queryName];
-  if (typeof fn !== "function") return null;
+  if (typeof fn !== "function") {
+    warnIndexFallback(queryName);
+    return null;
+  }
   try {
     const out: any[] = [];
     let nextToken: string | null | undefined = undefined;
     do {
       const res: any = await fn(args, { nextToken, limit: 1000 });
-      if (res?.errors?.length) return null;
+      if (res?.errors?.length) {
+        warnIndexFallback(queryName);
+        return null;
+      }
       if (res?.data) out.push(...res.data);
       nextToken = res?.nextToken;
     } while (nextToken);
     return out;
   } catch {
+    warnIndexFallback(queryName);
     return null;
   }
 }
@@ -107,10 +121,15 @@ export async function controlEventsForPeriod(periodId: string): Promise<any[]> {
 export async function auditTrailsForJournalEntries(jeIds: string[]): Promise<any[]> {
   if (jeIds.length === 0) return [];
   const model = client.models.AuditTrail;
-  const perEntry = await Promise.all(
-    jeIds.map((id) => tryIndexQuery(model, "listAuditTrailByJournalEntryId", { journalEntryId: id })),
-  );
-  if (perEntry.every((r) => r !== null)) return (perEntry as any[][]).flat();
+  // Probe one entry before fanning out, so an unusable index query costs one
+  // call (not jeIds.length failed calls followed by the scan anyway).
+  const first = await tryIndexQuery(model, "listAuditTrailByJournalEntryId", { journalEntryId: jeIds[0] });
+  if (first !== null) {
+    const rest = await Promise.all(
+      jeIds.slice(1).map((id) => tryIndexQuery(model, "listAuditTrailByJournalEntryId", { journalEntryId: id })),
+    );
+    if (rest.every((r) => r !== null)) return [first, ...(rest as any[][])].flat();
+  }
   const idSet = new Set(jeIds);
   const all = await listAll(model);
   return all.filter((a: any) => idSet.has(a.journalEntryId));
