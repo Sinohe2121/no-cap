@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { signOut } from 'next-auth/react';
 import { useEffect, useState, useRef } from 'react';
+import { prefetchRoute, idlePrefetchRoutes } from '@/lib/routePrefetch';
 import {
     LayoutDashboard,
     FolderKanban,
@@ -335,6 +336,12 @@ export default function Sidebar({ collapsed, onToggle }: { collapsed: boolean; o
     const { open: openWizard, active: wizardActive } = useWizard();
 
     useEffect(() => {
+        // Warm the most-visited route chunks once the browser goes idle, so
+        // first navigation doesn't wait on a chunk download.
+        idlePrefetchRoutes(['/dashboard', '/accounting', '/projects', '/reports']);
+    }, []);
+
+    useEffect(() => {
         // Show the last-known logo immediately (no fetch round trip before
         // first paint), then refresh from the API in the background.
         let cached: string | null = null;
@@ -486,6 +493,8 @@ export default function Sidebar({ collapsed, onToggle }: { collapsed: boolean; o
                             key={item.href}
                             href={item.href}
                             title={collapsed ? item.label : undefined}
+                            onMouseEnter={() => prefetchRoute(item.href)}
+                            onFocus={() => prefetchRoute(item.href)}
                             className={`sidebar-link ${isActive ? 'active' : ''}`}
                             style={collapsed ? {
                                 justifyContent: 'center',

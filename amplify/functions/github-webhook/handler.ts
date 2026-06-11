@@ -6,6 +6,7 @@ import { generateClient } from "aws-amplify/data";
 import type { Schema } from "../../data/resource";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { classifyPr } from "../github-sync/sync";
+import { findFirst } from "../shared/dynamo";
 
 const { resourceConfig, libraryOptions } = await getAmplifyDataClientConfig(env);
 Amplify.configure(resourceConfig, libraryOptions);
@@ -27,21 +28,6 @@ const json = (statusCode: number, obj: unknown): FnUrlResult => ({
   headers: { "content-type": "application/json" },
   body: JSON.stringify(obj),
 });
-
-/** Paginate a filtered list to completion. `limit: 1` + filter is broken on
- *  DynamoDB (limit caps rows scanned BEFORE the filter), which made these
- *  lookups miss existing rows and create duplicates on webhook redelivery. */
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-async function findFirst(model: any, filter: Record<string, unknown>): Promise<any | null> {
-  let nextToken: string | null | undefined = undefined;
-  do {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const res: any = await model.list({ filter, nextToken, limit: 1000 });
-    if (res?.data?.length) return res.data[0];
-    nextToken = res?.nextToken;
-  } while (nextToken);
-  return null;
-}
 
 export const handler = async (event: FnUrlEvent): Promise<FnUrlResult> => {
   // ── Verify HMAC-SHA256 signature before processing (the URL has no auth) ──
