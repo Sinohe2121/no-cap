@@ -351,7 +351,7 @@ export default function Step2Jira() {
                             <button
                                 onClick={() => {
                                     close();
-                                    router.push('/admin/accounting-standard');
+                                    router.push('/accounting/settings');
                                 }}
                                 className="btn-ghost text-xs"
                             >

@@ -14,6 +14,7 @@ const Accounting = lazy(() => import("@/app/accounting/page"));
 const AccountingJournal = lazy(() => import("@/app/accounting/journal-entries/page"));
 const AccountingRollForward = lazy(() => import("@/app/accounting/roll-forward/page"));
 const AccountingFinancialReporting = lazy(() => import("@/app/accounting/financial-reporting/page"));
+const AccountingSettings = lazy(() => import("@/app/accounting/settings/page"));
 
 const RdCredit = lazy(() => import("@/app/rd-credit/page"));
 const EngineeringHealth = lazy(() => import("@/app/engineering-health/page"));
@@ -37,7 +38,6 @@ const ProjectTickets = lazy(() => import("@/app/projects/[id]/tickets/page"));
 
 const Admin = lazy(() => import("@/app/admin/page"));
 const AdminBranding = lazy(() => import("@/app/admin/branding/page"));
-const AdminAccountingStandard = lazy(() => import("@/app/admin/accounting-standard/page"));
 const AdminLlmConfig = lazy(() => import("@/app/admin/llm-config/page"));
 const AdminFiscalYear = lazy(() => import("@/app/admin/fiscal-year/page"));
 const AdminUsers = lazy(() => import("@/app/admin/users/page"));
@@ -82,8 +82,9 @@ export default function App() {
 
               <Route path="/accounting" element={<Accounting />} />
               <Route path="/accounting/journal-entries" element={<AccountingJournal />} />
-              {/* Classification rules moved into the Admin Portal's accounting settings */}
-              <Route path="/accounting/classification-rules" element={<Navigate to="/admin/accounting-standard" replace />} />
+              {/* Classification rules live inside Accounting Settings */}
+              <Route path="/accounting/classification-rules" element={<Navigate to="/accounting/settings" replace />} />
+              <Route path="/accounting/settings" element={<AccountingSettings />} />
               <Route path="/accounting/roll-forward" element={<AccountingRollForward />} />
               <Route path="/accounting/financial-reporting" element={<AccountingFinancialReporting />} />
 
@@ -109,7 +110,8 @@ export default function App() {
 
               <Route path="/admin" element={<Admin />} />
               <Route path="/admin/branding" element={<AdminBranding />} />
-              <Route path="/admin/accounting-standard" element={<AdminAccountingStandard />} />
+              {/* Accounting Settings moved out of the Admin Portal; keep old URL working */}
+              <Route path="/admin/accounting-standard" element={<Navigate to="/accounting/settings" replace />} />
               <Route path="/admin/llm-config" element={<AdminLlmConfig />} />
               <Route path="/admin/fiscal-year" element={<AdminFiscalYear />} />
               <Route path="/admin/users" element={<AdminUsers />} />
