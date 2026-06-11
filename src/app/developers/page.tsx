@@ -7,6 +7,7 @@ import { usePeriod } from '@/context/PeriodContext';
 import PayrollImportModal from '@/components/import/PayrollImportModal';
 import { Card } from '@/components/ui/Card';
 import { DONUT_COLORS, TOOLTIP_STYLE } from '@/lib/chartColors';
+import { PageSkeleton } from '@/components/Skeleton';
 import {
     BarChart, Bar, LineChart, Line, PieChart, Pie, Cell,
     XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, ReferenceLine,
@@ -348,12 +349,7 @@ export default function DevelopersDashboardPage() {
     // DONUT_COLORS imported from @/lib/chartColors
 
     if (loading) {
-        return (
-            <div className="flex flex-col flex-1 items-center justify-center p-20">
-                <div className="w-8 h-8 border-2 border-t-transparent rounded-full animate-spin" style={{ borderColor: 'var(--envoy-red)', borderTopColor: 'transparent' }} />
-                <span className="text-xs font-bold text-[var(--fg-3)] uppercase tracking-widest mt-4">Synthesizing Hub...</span>
-            </div>
-        );
+        return <PageSkeleton />;
     }
 
     return (

@@ -9,6 +9,7 @@ import { DollarSign, TrendingDown, Users, FolderKanban, AlertTriangle, ArrowRigh
 import { usePeriod } from '@/context/PeriodContext';
 import { Badge } from '@/components/ui/Badge';
 import { GEM_SHADES, TOOLTIP_STYLE } from '@/lib/chartColors';
+import { PageSkeleton } from '@/components/Skeleton';
 
 interface DashboardData {
     summary: {
@@ -69,11 +70,7 @@ export default function DashboardPage() {
     }, [apiParams]);
 
     if (loading) {
-        return (
-            <div className="flex items-center justify-center h-[60vh]">
-                <div className="w-8 h-8 border-2 border-t-transparent rounded-full animate-spin" style={{ borderColor: 'var(--envoy-red)', borderTopColor: 'transparent' }} />
-            </div>
-        );
+        return <PageSkeleton />;
     }
 
     if (!data || !data.summary) {
