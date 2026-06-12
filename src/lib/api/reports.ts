@@ -45,69 +45,17 @@ export async function slugReport(slug: string): Promise<any> {
   throw Object.assign(new Error("Unknown report"), { status: 404 });
 }
 
-// ── /api/reports/portfolio ──
+// ── /api/reports/portfolio — thin wrapper over the reportsAggregate query.
+// The asset-portfolio aggregation runs server-side in the reports-aggregate
+// Lambda (amplify/functions/reports-aggregate); see that module for the math.
 export async function portfolio(query: URLSearchParams): Promise<any> {
-  const startParam = query.get("start");
-  const endParam = query.get("end");
-  const now = new Date();
-  const periodEnd = endParam ? new Date(endParam + "T23:59:59") : now;
-  const periodStart = startParam ? new Date(startParam + "T00:00:00") : new Date(now.getFullYear(), 0, 1);
-  const toIdx = (y: number, m: number) => y * 12 + (m - 1);
-  const endIdx = toIdx(periodEnd.getFullYear(), periodEnd.getMonth() + 1);
-  const startIdx = toIdx(periodStart.getFullYear(), periodStart.getMonth() + 1);
-  const windowMonths = Math.max(1, endIdx - startIdx + 1);
-
-  const [projects, journals, periods, tickets, ec] = await Promise.all([
-    listAll(client.models.Project, { filter: { isCapitalizable: { eq: true } } }),
-    listAll(client.models.JournalEntry),
-    listAll(client.models.AccountingPeriod),
-    listAll(client.models.JiraTicket),
-    loadEngineConfig(),
-  ]);
-  const periodById = new Map(periods.map((p) => [p.id, p]));
-  const ticketCountByProject = new Map<string, number>();
-  for (const t of tickets) if (t.projectId) ticketCountByProject.set(t.projectId, (ticketCountByProject.get(t.projectId) ?? 0) + 1);
-  const jeByProject = new Map<string, any[]>();
-  for (const je of journals) {
-    if (!je.projectId) continue;
-    if (je.entryType !== ENTRY_TYPES.CAPITALIZATION && je.entryType !== ENTRY_TYPES.AMORTIZATION) continue;
-    const arr = jeByProject.get(je.projectId) ?? [];
-    arr.push(je);
-    jeByProject.set(je.projectId, arr);
-  }
-
-  const assets = projects.map((p) => {
-    let postedCapThroughEnd = 0, postedCapInWindow = 0, postedAmortThroughEnd = 0, postedAmortInWindow = 0;
-    for (const je of jeByProject.get(p.id) ?? []) {
-      const period = periodById.get(je.periodId);
-      if (!period) continue;
-      const idx = toIdx(period.year, period.month);
-      if (idx > endIdx) continue;
-      if (je.entryType === ENTRY_TYPES.CAPITALIZATION) { postedCapThroughEnd += je.amount; if (idx >= startIdx) postedCapInWindow += je.amount; }
-      else if (je.entryType === ENTRY_TYPES.AMORTIZATION) { postedAmortThroughEnd += je.amount; if (idx >= startIdx) postedAmortInWindow += je.amount; }
-    }
-    const costBasis = (p.startingBalance ?? 0) + postedCapThroughEnd;
-    const accumulatedAmortization = (p.startingAmortization ?? 0) + postedAmortThroughEnd;
-    const amort = calculateAmortization(p.accumulatedCost ?? 0, p.startingBalance ?? 0, p.startingAmortization ?? 0, p.amortizationMonths ?? ec.defaultAmortLife, p.launchDate ? new Date(p.launchDate) : null, periodEnd);
-    return {
-      id: p.id, name: p.name, epicKey: p.epicKey, status: p.status, costBasis, accumulatedAmortization,
-      netBookValue: Math.max(0, costBasis - accumulatedAmortization), monthlyAmortizationRate: postedAmortInWindow / windowMonths,
-      usefulLifeMonths: p.amortizationMonths, monthsElapsed: amort.monthsElapsed,
-      monthsRemaining: p.launchDate ? Math.max(0, (p.amortizationMonths ?? ec.defaultAmortLife) - amort.monthsElapsed) : null,
-      launchDate: p.launchDate, startDate: p.startDate, mgmtAuthorized: p.mgmtAuthorized, probableToComplete: p.probableToComplete,
-      fullyAmortized: costBasis > 0 && accumulatedAmortization >= costBasis, ticketCount: ticketCountByProject.get(p.id) ?? 0, capThisPeriod: postedCapInWindow,
-    };
+  const res: any = await (client as any).queries.reportsAggregate({
+    action: "portfolio",
+    start: query.get("start"),
+    end: query.get("end"),
   });
-  assets.sort((a, b) => b.costBasis - a.costBasis);
-  const totalCostBasis = assets.reduce((s, a) => s + a.costBasis, 0);
-  return {
-    summary: {
-      totalAssets: assets.length, totalCostBasis, totalNBV: assets.reduce((s, a) => s + a.netBookValue, 0),
-      totalAccumAmort: assets.reduce((s, a) => s + a.accumulatedAmortization, 0), monthlyAmortBurn: assets.reduce((s, a) => s + a.monthlyAmortizationRate, 0),
-      averageUsefulLife: assets.length > 0 ? Math.round(assets.reduce((s, a) => s + (a.usefulLifeMonths ?? 0), 0) / assets.length) : 0,
-    },
-    assets: assets.map((a) => ({ ...a, portfolioShare: totalCostBasis > 0 ? a.costBasis / totalCostBasis : 0 })),
-  };
+  if (res?.errors?.length) throw new Error(res.errors[0]?.message ?? "portfolio aggregation failed");
+  return jsonField(res.data);
 }
 
 // ── /api/reports/forecast ──

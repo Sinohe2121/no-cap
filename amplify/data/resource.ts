@@ -7,6 +7,7 @@ import { periodClose } from "../functions/period-close/resource";
 import { fluxAnalysis } from "../functions/flux-analysis/resource";
 import { githubSync } from "../functions/github-sync/resource";
 import { dashboardSummary } from "../functions/dashboard-summary/resource";
+import { reportsAggregate } from "../functions/reports-aggregate/resource";
 
 /**
  * no-cap data model — ported from the pre-workbench Prisma/Postgres schema
@@ -432,6 +433,18 @@ const schema = a.schema({
     .handler(a.handler.function(dashboardSummary))
     .authorization((allow) => [allow.authenticated()]),
 
+  // ─── Custom query: heavy report aggregations (Lambda-backed) ──────
+  // Replaces the browser-side portfolio / cost-allocation / ticket-matrix
+  // aggregations. `action` ∈ "portfolio" | "cost-allocation" | "ticket-matrix";
+  // start/end (YYYY-MM-DD) apply to "portfolio" only. See
+  // functions/reports-aggregate.
+  reportsAggregate: a
+    .query()
+    .arguments({ action: a.string().required(), start: a.string(), end: a.string() })
+    .returns(a.json())
+    .handler(a.handler.function(reportsAggregate))
+    .authorization((allow) => [allow.authenticated()]),
+
   // ─── Custom mutation: AI policy-memo generation (Lambda-backed) ───
   // Replaces POST /api/memos/generate. Reads LlmConfig + financial data,
   // calls the configured LLM, persists a PolicyMemo, returns it as JSON.
@@ -504,6 +517,7 @@ const schema = a.schema({
     allow.resource(fluxAnalysis),
     allow.resource(githubSync),
     allow.resource(dashboardSummary),
+    allow.resource(reportsAggregate),
   ]);
 
 export type Schema = ClientSchema<typeof schema>;
