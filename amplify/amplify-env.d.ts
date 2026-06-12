@@ -28,3 +28,6 @@ declare module "$amplify/env/github-sync" {
 declare module "$amplify/env/dashboard-summary" {
   export const env: any;
 }
+declare module "$amplify/env/reports-aggregate" {
+  export const env: any;
+}
