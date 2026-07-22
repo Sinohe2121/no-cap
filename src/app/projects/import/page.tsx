@@ -509,6 +509,9 @@ export default function ImportPeriodPage() {
                                     <li>
                                         <strong>Amortization:</strong> tickets resolved this period begin amortizing in {depreciationStart}; tickets still open stay in WIP and start amortizing the month after they resolve.
                                     </li>
+                                    <li>
+                                        <strong>Re-import:</strong> importing {getMonthLabel(month)} {year} again replaces the period&apos;s ticket set — previously imported tickets excluded by your current filters and selection are removed (tickets with booked capitalization from a period close are kept).
+                                    </li>
                                 </ul>
                             </div>
                         </div>

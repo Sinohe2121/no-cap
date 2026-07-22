@@ -969,7 +969,10 @@ export async function importTickets(client: any, params: ImportParams): Promise<
   if (dataToInsert.length === 0) return { message: "No tickets to import", importedCount: 0, updatedCount: 0 };
 
   // Step 4: insert new tickets; refresh existing ones in place. importPeriod is
-  // FIRST-SEEN — moves backward (earlier backfill) but never forward.
+  // FIRST-SEEN — stamped when the row has none (rows created by the sync
+  // action), moves backward (earlier backfill) but never forward. Without the
+  // null-stamp, sync-created rows imported into a period stayed in
+  // "Uncategorized" forever.
   //
   // Writes run in PARALLEL CHUNKS: a 1000+-ticket import written sequentially
   // blows AppSync's hard 30s resolver cap ("Execution timed out"); ~25
@@ -996,13 +999,13 @@ export async function importTickets(client: any, params: ImportParams): Promise<
       else writeErrors.push(`${t.ticketId}: ${errMsg(res)}`);
     } else {
       const existingKey = labelKey(existing.importPeriod ?? null);
-      const shouldMoveBackward = currentKey !== null && existingKey !== null && currentKey < existingKey;
+      const shouldStampPeriod = currentKey !== null && (existingKey === null || currentKey < existingKey);
       const res: any = await client.models.JiraTicket.update({
         id: existing.id,
         epicKey: t.epicKey, issueType: t.issueType, summary: t.summary, storyPoints: t.storyPoints,
         resolutionDate: t.resolutionDate, assigneeId: t.assigneeId, projectId: t.projectId,
         customFields: toAWSJSON(t.customFields),
-        ...(shouldMoveBackward ? { importPeriod: t.importPeriod } : {}),
+        ...(shouldStampPeriod ? { importPeriod: t.importPeriod } : {}),
       });
       if (res?.data) updatedCount++;
       else writeErrors.push(`${t.ticketId}: ${errMsg(res)}`);
@@ -1029,9 +1032,14 @@ export async function importTickets(client: any, params: ImportParams): Promise<
 // Called once by the adapter after every import chunk has been written.
 export async function importFinalize(
   client: any,
-  params: { importPeriod?: string | null; columnFilters?: Record<string, string[]> | null },
+  params: {
+    importPeriod?: string | null;
+    columnFilters?: Record<string, string[]> | null;
+    /** ticketIds sent in this import — defines the period's ticket set. */
+    keepTicketIds?: string[] | null;
+  },
 ): Promise<any> {
-  const { importPeriod, columnFilters } = params || {};
+  const { importPeriod, columnFilters, keepTicketIds } = params || {};
 
   // Retroactively link orphaned tickets (projectId=null) by epicKey.
   const [allTickets, allProjects] = await Promise.all([
@@ -1051,7 +1059,32 @@ export async function importFinalize(
     await client.models.JiraTicket.update({ id: u.id, projectId: u.projectId });
   });
 
-  // Per-ticket cost snapshot for the period.
+  // REPLACE semantics for the period: an import defines the period's ticket
+  // set. Rows already stamped with this importPeriod that are NOT in the
+  // current selection (e.g. from an earlier, broader import of the same
+  // period before column filters were applied) are deleted — without this
+  // the period only ever grows, so the details view showed ~2x the tickets
+  // the user actually selected. Booked rows (allocatedAmount > 0, written by
+  // the period-close engine) are never deleted — dropping them would orphan
+  // amortization; they're counted and surfaced instead.
+  let removedStale = 0;
+  let keptBooked = 0;
+  if (importPeriod && Array.isArray(keepTicketIds)) {
+    const keep = new Set(keepTicketIds);
+    const stale = allTickets.filter((t: any) => t.importPeriod === importPeriod && !keep.has(t.ticketId));
+    const deletable = stale.filter((t: any) => !((t.allocatedAmount ?? 0) > 0));
+    keptBooked = stale.length - deletable.length;
+    await inChunks(deletable, 40, async (t: any) => {
+      await client.models.JiraTicket.delete({ id: t.id });
+    });
+    removedStale = deletable.length;
+    if (removedStale > 0 || keptBooked > 0) {
+      console.log(`import-finalize ${importPeriod}: removed ${removedStale} stale ticket(s) not in the current selection; kept ${keptBooked} booked ticket(s).`);
+    }
+  }
+
+  // Per-ticket cost snapshot for the period (re-lists tickets, so it runs
+  // against the post-cleanup set).
   let costsUpdated = 0;
   if (importPeriod) {
     costsUpdated = (await persistTicketCosts(client, importPeriod)).updated;
@@ -1064,7 +1097,7 @@ export async function importFinalize(
     else await client.models.JiraImportFilter.create({ importPeriod, columnFilters: toAWSJSON(columnFilters) });
   }
 
-  return { message: "Import finalized", orphansLinked: orphanUpdates.length, costsUpdated };
+  return { message: "Import finalized", orphansLinked: orphanUpdates.length, costsUpdated, removedStale, keptBooked };
 }
 
 // ─── persistTicketCosts: snapshot allocatedAmount per ticket for a period ────

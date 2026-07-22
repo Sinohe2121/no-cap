@@ -319,7 +319,15 @@ export async function jiraImportFull(body: any): Promise<any> {
     return { __status: 500, __error: `Import failed — ${failedCount} ticket write(s) rejected. First error: ${writeErrors[0] ?? "unknown"}` };
   }
 
-  const fin: any = await jiraProxy("import-finalize", { importPeriod, columnFilters });
+  // keepTicketIds defines the period's ticket set: finalize deletes rows
+  // stamped with this importPeriod that aren't in the current selection
+  // (leftovers from an earlier, broader import of the same period). Booked
+  // rows (allocatedAmount > 0) are never deleted.
+  const fin: any = await jiraProxy("import-finalize", {
+    importPeriod,
+    columnFilters,
+    keepTicketIds: tickets.map((t: any) => t.ticketId),
+  });
   if (fin?.__error) return fin;
   if (fin?.ok === false) return fin;
 
@@ -334,5 +342,7 @@ export async function jiraImportFull(body: any): Promise<any> {
     projectsCreated: projectsCreatedNames.size,
     projectsCreatedNames: Array.from(projectsCreatedNames),
     costsUpdated: fin.costsUpdated ?? 0,
+    removedStale: fin.removedStale ?? 0,
+    keptBooked: fin.keptBooked ?? 0,
   };
 }
